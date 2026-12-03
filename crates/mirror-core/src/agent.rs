@@ -4,13 +4,14 @@ use crate::apply::{
     prune_empty_dirs, rename_at, same_inode, same_stat, split_parent, stat_path,
 };
 use crate::coordinator::{Receipt, DEFAULT_REPO_ID};
-use crate::http_util::{authorized, valid_endpoint_url, Client};
+use crate::http_util::{authorized, shared_http_client, valid_endpoint_url, verify_chunk_bytes, Client};
 use crate::ignore::IgnoreRules;
 use crate::model::{
-    valid_path, valid_repo_id, AnnounceRequest, Change, Digest, Entry, Manifest, MaterializeReport,
-    Proposal, Snapshot,
+    valid_path, valid_repo_id, verify_chunk_grant, AnnounceRequest, Change, ChunkSourcesResponse,
+    Digest, Entry, Manifest, MaterializeReport, Proposal, Snapshot,
 };
-use crate::store::{create_staging_file, sync_directory, LocalStore};
+use crate::store::{create_staging_file, sync_directory, GcReport, LocalStore};
+use crate::throttle::BandwidthLimiter;
 use anyhow::{bail, Result};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -87,6 +88,7 @@ pub struct Agent {
     pub quiet: Duration,
     pub quiesced: bool,
     disconnected: Arc<AtomicBool>,
+    limiter: BandwidthLimiter,
     root_dir: File,
     root_stat: libc::stat,
     db: std::sync::Mutex<Connection>,
@@ -100,6 +102,7 @@ pub struct PeerServerState {
     pub peer_secret: String,
     pub store: LocalStore,
     pub disconnected: Arc<AtomicBool>,
+    pub limiter: BandwidthLimiter,
 }
 
 impl Agent {
@@ -180,6 +183,7 @@ impl Agent {
             quiet,
             quiesced,
             disconnected: Arc::new(AtomicBool::new(false)),
+            limiter: BandwidthLimiter::unlimited(),
             root_dir,
             root_stat,
             db: std::sync::Mutex::new(db),
@@ -201,6 +205,42 @@ impl Agent {
 
     pub fn is_disconnected(&self) -> bool {
         self.disconnected.load(Ordering::Relaxed)
+    }
+
+    pub fn set_bandwidth_limit(&self, bytes_per_sec: u64) {
+        self.limiter.set_rate(bytes_per_sec);
+    }
+
+    /// Reclaim unreferenced local chunks older than `min_age` while preserving every chunk
+    /// referenced by applied files, queued outbox changes, or an in-flight apply intent.
+    pub fn gc_unreferenced_chunks(&self, min_age: Duration) -> Result<GcReport> {
+        let mut live = HashSet::new();
+        for entry in self.journal.applied.values() {
+            if let Some(m) = &entry.manifest {
+                for ch in &m.chunks {
+                    live.insert(ch.digest.clone());
+                }
+            }
+        }
+        if let Some(outbox) = &self.journal.outbox {
+            for change in &outbox.changes {
+                if let Some(m) = &change.manifest {
+                    for ch in &m.chunks {
+                        live.insert(ch.digest.clone());
+                    }
+                }
+            }
+        }
+        if let Some(intent) = &self.journal.intent {
+            for entry in [&intent.incoming, &intent.prior] {
+                if let Some(m) = &entry.manifest {
+                    for ch in &m.chunks {
+                        live.insert(ch.digest.clone());
+                    }
+                }
+            }
+        }
+        self.store.gc(&live, min_age)
     }
 
     fn route(&self, suffix: &str) -> String {
@@ -254,6 +294,7 @@ impl Agent {
             peer_secret: self.peer_secret.clone(),
             store: self.store.clone(),
             disconnected: self.disconnected.clone(),
+            limiter: self.limiter.clone(),
         });
         Router::new()
             .route("/v1/chunks/{digest}", get(handle_peer_chunk))
@@ -906,15 +947,31 @@ async fn handle_peer_chunk(
     if state.disconnected.load(Ordering::Relaxed) {
         return (StatusCode::SERVICE_UNAVAILABLE, "mirror is disconnected").into_response();
     }
-    if !authorized(&headers, &state.peer_secret) {
+    let digest_obj = Digest(digest);
+    let has_grant = headers
+        .get("x-mirror-grant")
+        .and_then(|v| v.to_str().ok())
+        .map(|grant| {
+            verify_chunk_grant(
+                &state.peer_secret,
+                &digest_obj,
+                grant,
+                chrono::Utc::now().timestamp(),
+            )
+        })
+        .unwrap_or(false);
+    if !has_grant && !authorized(&headers, &state.peer_secret) {
         return (StatusCode::UNAUTHORIZED, "peer authentication required").into_response();
     }
-    match state.store.read(&Digest(digest)) {
-        Ok(data) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(Body::from(data))
-            .unwrap(),
+    match state.store.read(&digest_obj) {
+        Ok(data) => {
+            state.limiter.acquire(data.len()).await;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(data))
+                .unwrap()
+        }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1001,18 +1058,60 @@ pub async fn materialize_for_repo(
     let mut temp = create_staging_file(staging)?;
     let mut full = Sha256::new();
 
+    let sources_route = if repo_id == DEFAULT_REPO_ID {
+        format!("/v1/chunk-sources/{}", entry.revision)
+    } else {
+        format!("/v1/repos/{}/chunk-sources/{}", repo_id, entry.revision)
+    };
+    let direct_sources: Option<Arc<ChunkSourcesResponse>> = server
+        .get_json::<ChunkSourcesResponse>(&sources_route)
+        .await
+        .ok()
+        .filter(|s| !s.peers.is_empty())
+        .map(Arc::new);
+
     for batch in manifest.chunks.chunks(4) {
         let mut handles = Vec::with_capacity(batch.len());
-        for chunk in batch {
+        for (batch_idx, chunk) in batch.iter().enumerate() {
             let server = server.clone();
             let store = store.clone();
             let rev = entry.revision.clone();
             let repo = repo_id.to_string();
             let chunk = chunk.clone();
+            let sources = direct_sources.clone();
             handles.push(tokio::spawn(async move {
                 match store.read(&chunk.digest) {
                     Ok(bytes) => Ok(bytes),
                     Err(_) => {
+                        // Try direct peer-to-peer chunk download with signed HMAC grant first.
+                        if let Some(src) = &sources {
+                            if let Some(grant) = src.grants.get(&chunk.digest) {
+                                let http = shared_http_client();
+                                let n = src.peers.len();
+                                for offset in 0..n {
+                                    let peer_url = &src.peers[(batch_idx + offset) % n];
+                                    let url = format!(
+                                        "{}/v1/chunks/{}",
+                                        peer_url.trim_end_matches('/'),
+                                        chunk.digest
+                                    );
+                                    if let Ok(resp) =
+                                        http.get(&url).header("X-Mirror-Grant", grant).send().await
+                                    {
+                                        if resp.status().is_success() {
+                                            if let Ok(bytes) = resp.bytes().await {
+                                                if verify_chunk_bytes(&bytes, &chunk).is_ok() {
+                                                    let vec = bytes.to_vec();
+                                                    let _ = store.write(&vec)?;
+                                                    return Ok::<Vec<u8>, anyhow::Error>(vec);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Fallback to coordinator proxy / cloud backend.
                         let route = if repo == DEFAULT_REPO_ID {
                             format!("/v1/objects/{}/{}", rev, chunk.digest)
                         } else {

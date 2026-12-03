@@ -1,10 +1,10 @@
 use crate::coordinator::{Receipt, DEFAULT_REPO_ID};
 use crate::http_util::Client;
 use crate::model::{
-    AnnounceRequest, Chunk, CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest,
-    Entry, HealthResponse, InviteRecord, JoinRequest, JoinResponse, MemberView, Proposal,
-    RepoActivity, RepoAvailability, RepoConfig, RepoHistoryResponse, Snapshot, UpdateMemberRequest,
-    UpdateRepoRequest,
+    AnnounceRequest, Chunk, ChunkSourcesResponse, CreateInviteRequest, CreateInviteResponse,
+    CreateRepoRequest, Digest, Entry, HealthResponse, InviteRecord, JoinRequest, JoinResponse,
+    MemberView, Proposal, RepoActivity, RepoAvailability, RepoConfig, RepoHistoryResponse,
+    Snapshot, UpdateMemberRequest, UpdateRepoRequest,
 };
 use anyhow::Result;
 
@@ -119,6 +119,12 @@ impl<'a> RepoClient<'a> {
                 &self.route(&format!("objects/{}/{}", revision, chunk.digest)),
                 chunk,
             )
+            .await
+    }
+
+    pub async fn chunk_sources(&self, revision: &str) -> Result<ChunkSourcesResponse> {
+        self.client
+            .get_json(&self.route(&format!("chunk-sources/{}", revision)))
             .await
     }
 

@@ -10,6 +10,7 @@ pub mod model;
 pub mod s3;
 pub mod storage;
 pub mod store;
+pub mod throttle;
 
 #[cfg(test)]
 mod tests;

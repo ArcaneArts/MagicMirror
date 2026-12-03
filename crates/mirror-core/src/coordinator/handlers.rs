@@ -4,10 +4,11 @@ use super::Coordinator;
 use crate::agent::random_id;
 use crate::http_util::{local_host_id, valid_endpoint_url, Client, Device};
 use crate::model::{
-    hash_bytes, valid_path, validate_proposal, AnnounceRequest, CreateInviteRequest,
-    CreateRepoRequest, Digest, Entry, HealthResponse, InviteRecord, JoinRequest, JoinResponse,
-    MemberView, PeerPlacement, Proposal, RepoActivity, RepoAvailability, RepoConfig,
-    RepoHistoryResponse, RevisionAvailability, UpdateMemberRequest, UpdateRepoRequest,
+    hash_bytes, sign_chunk_grant, valid_path, validate_proposal, AnnounceRequest,
+    ChunkSourcesResponse, CreateInviteRequest, CreateRepoRequest, Digest, Entry, HealthResponse,
+    InviteRecord, JoinRequest, JoinResponse, MemberView, PeerPlacement, Proposal, RepoActivity,
+    RepoAvailability, RepoConfig, RepoHistoryResponse, RevisionAvailability, UpdateMemberRequest,
+    UpdateRepoRequest,
 };
 use anyhow::bail;
 use axum::body::Body;
@@ -34,6 +35,10 @@ pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
         .route("/v1/files/{revision}", get(handle_default_projected_file))
         .route("/v1/commit", post(handle_default_commit))
         .route("/v1/objects/{revision}/{digest}", get(handle_default_object))
+        .route(
+            "/v1/chunk-sources/{revision}",
+            get(handle_default_chunk_sources),
+        )
         .route("/v1/protection/{revision}", get(handle_default_protection))
         .route("/v1/protection-match", get(handle_default_protection_match))
         .route("/v1/events", get(handle_default_events))
@@ -62,6 +67,10 @@ pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
         .route(
             "/v1/repos/{repo_id}/objects/{revision}/{digest}",
             get(handle_repo_object),
+        )
+        .route(
+            "/v1/repos/{repo_id}/chunk-sources/{revision}",
+            get(handle_repo_chunk_sources),
         )
         .route(
             "/v1/repos/{repo_id}/protection/{revision}",
@@ -1259,4 +1268,100 @@ async fn handle_events_inner(
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
+}
+
+async fn handle_default_chunk_sources(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(revision): AxumPath<String>,
+) -> Response {
+    handle_chunk_sources_inner(coord, headers, DEFAULT_REPO_ID.to_string(), revision).await
+}
+
+async fn handle_repo_chunk_sources(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath((repo_id, revision)): AxumPath<(String, String)>,
+) -> Response {
+    handle_chunk_sources_inner(coord, headers, repo_id, revision).await
+}
+
+async fn handle_chunk_sources_inner(
+    coord: Arc<Coordinator>,
+    headers: HeaderMap,
+    repo_id: String,
+    revision: String,
+) -> Response {
+    let Some(requester) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !Digest(revision.clone()).valid() {
+        return text_error(StatusCode::BAD_REQUEST, "invalid revision");
+    }
+    let cluster = match coord.read_cluster().await {
+        Ok(c) => c,
+        Err(_) => return text_error(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable"),
+    };
+    let Some(repo) = cluster.repos.get(&repo_id) else {
+        return text_error(StatusCode::NOT_FOUND, "repository not found");
+    };
+    let entry = repo
+        .ledger
+        .history
+        .get(&revision)
+        .or_else(|| {
+            repo.ledger
+                .head
+                .entries
+                .values()
+                .find(|e| e.revision == revision)
+        });
+    let Some(entry) = entry else {
+        return text_error(StatusCode::NOT_FOUND, "revision not found");
+    };
+    let Some(manifest) = &entry.manifest else {
+        return text_error(StatusCode::NOT_FOUND, "revision has no manifest");
+    };
+
+    let mut peer_ids: Vec<String> = entry.peers.keys().cloned().collect();
+    if !entry.origin.is_empty() && !peer_ids.contains(&entry.origin) {
+        peer_ids.push(entry.origin.clone());
+    }
+    let now = Utc::now().timestamp();
+    peer_ids.sort_by_key(|pid| {
+        let seen = coord.telemetry.last_seen_of(pid);
+        let online = if now - seen <= 60 { 0u8 } else { 1u8 };
+        (online, std::cmp::Reverse(seen))
+    });
+
+    let mut peers = Vec::new();
+    for pid in peer_ids {
+        if pid == requester.id {
+            continue;
+        }
+        if let Some(dev) = cluster.devices.get(&pid) {
+            if !dev.revoked && !dev.peer.is_empty() && !peers.contains(&dev.peer) {
+                peers.push(dev.peer.clone());
+            }
+        }
+    }
+
+    let expires_at = now + 120;
+    let mut grants = std::collections::BTreeMap::new();
+    if !peers.is_empty() {
+        for chunk in &manifest.chunks {
+            grants.insert(
+                chunk.digest.clone(),
+                sign_chunk_grant(&coord.peer_secret, &chunk.digest, expires_at),
+            );
+        }
+    }
+
+    Json(ChunkSourcesResponse {
+        revision,
+        peers,
+        expires_at,
+        grants,
+    })
+    .into_response()
 }

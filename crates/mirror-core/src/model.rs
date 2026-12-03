@@ -423,6 +423,50 @@ pub struct RepoEvent {
     pub timestamp: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkSourcesResponse {
+    pub revision: String,
+    pub peers: Vec<String>,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub grants: BTreeMap<Digest, String>,
+}
+
+/// Sign a short-lived HMAC-SHA256 grant authorizing direct peer download of `digest`.
+pub fn sign_chunk_grant(peer_secret: &str, digest: &Digest, expires_at: i64) -> String {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac = HmacSha256::new_from_slice(peer_secret.as_bytes()).expect("hmac key");
+    mac.update(format!("{}:{}", digest.as_str(), expires_at).as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    format!("{}.{}", expires_at, sig)
+}
+
+/// Verify an `X-Mirror-Grant` token in constant time and reject expired tokens.
+pub fn verify_chunk_grant(
+    peer_secret: &str,
+    digest: &Digest,
+    raw_grant: &str,
+    now_unix: i64,
+) -> bool {
+    use subtle::ConstantTimeEq;
+    if peer_secret.len() < 32 || !digest.valid() {
+        return false;
+    }
+    let Some((exp_str, _sig)) = raw_grant.split_once('.') else {
+        return false;
+    };
+    let Ok(expires_at) = exp_str.parse::<i64>() else {
+        return false;
+    };
+    if expires_at < now_unix {
+        return false;
+    }
+    let expected = sign_chunk_grant(peer_secret, digest, expires_at);
+    raw_grant.as_bytes().ct_eq(expected.as_bytes()).into()
+}
+
 pub fn valid_repo_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48

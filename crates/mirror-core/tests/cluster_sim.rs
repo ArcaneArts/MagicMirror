@@ -637,3 +637,63 @@ async fn sim_mirrorignore_and_sse_event_stream() {
         sse_body
     );
 }
+
+#[tokio::test]
+async fn sim_direct_p2p_chunk_grants_and_gc() {
+    let mut cluster = TestCluster::start("p2p", 1, None, false).await;
+    let a = cluster.add_node("alpha", "host-a", "write").await;
+    let b = cluster.add_node("beta", "host-b", "write").await;
+
+    cluster.nodes[a].write_file("direct.bin", b"direct-peer-bytes-v1");
+    cluster.nodes[a].settle_and_sync().await.unwrap();
+
+    let snap = cluster.nodes[b].api.repo("p2p").snapshot().await.unwrap();
+    let entry = snap.entries.get("direct.bin").unwrap();
+    let sources = cluster.nodes[b]
+        .api
+        .repo("p2p")
+        .chunk_sources(&entry.revision)
+        .await
+        .unwrap();
+    assert_eq!(sources.peers.len(), 1);
+    assert_eq!(sources.peers[0], cluster.nodes[a].peer_url);
+
+    let chunk_digest = &entry.manifest.as_ref().unwrap().chunks[0].digest;
+    let grant = sources.grants.get(chunk_digest).expect("signed grant");
+
+    // Valid grant succeeds directly against alpha's peer server without bearer secret!
+    let direct_url = format!("{}/v1/chunks/{}", sources.peers[0], chunk_digest);
+    let ok_resp = reqwest::Client::new()
+        .get(&direct_url)
+        .header("X-Mirror-Grant", grant)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status().as_u16(), 200);
+    assert_eq!(ok_resp.bytes().await.unwrap().as_ref(), b"direct-peer-bytes-v1");
+
+    // Tampered grant must be rejected with 401.
+    let bad_resp = reqwest::Client::new()
+        .get(&direct_url)
+        .header("X-Mirror-Grant", format!("{}0", grant))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status().as_u16(), 401);
+
+    // Sync beta (exercises direct P2P path in materialize_for_repo) and then overwrite + GC!
+    cluster.nodes[b].agent.sync_once().await.unwrap();
+    assert_eq!(
+        cluster.nodes[b].read_file("direct.bin").unwrap(),
+        b"direct-peer-bytes-v1"
+    );
+
+    cluster.nodes[a].write_file("direct.bin", b"direct-peer-bytes-v2");
+    cluster.converge_connected(3).await;
+    let gc = cluster.nodes[b]
+        .agent
+        .gc_unreferenced_chunks(Duration::ZERO)
+        .unwrap();
+    assert_eq!(gc.removed, 1, "old v1 chunk must be reclaimed by GC");
+    assert_eq!(gc.kept, 1, "live v2 chunk must be kept");
+}

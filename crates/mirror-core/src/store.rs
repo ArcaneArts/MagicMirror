@@ -1,12 +1,24 @@
 use crate::model::{hash_bytes, Chunk, Digest, Manifest, ObjectVersion, CHUNK_SIZE};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tempfile::NamedTempFile;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcReport {
+    pub scanned: usize,
+    pub removed: usize,
+    pub bytes_reclaimed: u64,
+    pub kept: usize,
+}
 
 /// Content-addressed local chunk storage abstraction.
 pub trait ChunkStore: Send + Sync {
@@ -122,6 +134,57 @@ impl LocalStore {
             }
         }
     }
+
+    /// Safely remove unreferenced chunk files older than `min_age`.
+    /// Never removes any digest in `live_digests`, temp files (`.` prefix), or fresh objects.
+    pub fn gc(&self, live_digests: &HashSet<Digest>, min_age: Duration) -> Result<GcReport> {
+        let mut report = GcReport::default();
+        if !self.directory.is_dir() {
+            return Ok(report);
+        }
+        let now = SystemTime::now();
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let digest = Digest(name);
+            if !digest.valid() {
+                continue;
+            }
+            report.scanned += 1;
+            if live_digests.contains(&digest) {
+                report.kept += 1;
+                continue;
+            }
+            let age = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .unwrap_or(Duration::ZERO);
+            if age < min_age {
+                report.kept += 1;
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                report.removed += 1;
+                report.bytes_reclaimed += meta.len();
+            } else {
+                report.kept += 1;
+            }
+        }
+        Ok(report)
+    }
 }
 
 pub fn sync_directory(path: &Path) -> Result<()> {
@@ -141,4 +204,36 @@ pub trait RetainedStore: Send + Sync {
     async fn put(&self, digest: &Digest, data: &[u8]) -> Result<ObjectVersion>;
     async fn read(&self, digest: &Digest, version: &ObjectVersion) -> Result<Vec<u8>>;
     async fn verify(&self, digest: &Digest, version: &ObjectVersion) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn gc_keeps_live_and_fresh_chunks_and_reclaims_aged_orphans() {
+        let dir = TempDir::new().unwrap();
+        let store = LocalStore::new(dir.path().join("chunks"));
+        let live = store.write(b"live-chunk").unwrap();
+        let orphan = store.write(b"orphan-chunk").unwrap();
+
+        let mut keep = HashSet::new();
+        keep.insert(live.clone());
+
+        // With 1h min_age, fresh orphan is preserved.
+        let r1 = store.gc(&keep, Duration::from_secs(3600)).unwrap();
+        assert_eq!(r1.scanned, 2);
+        assert_eq!(r1.removed, 0);
+        assert_eq!(r1.kept, 2);
+        assert!(store.contains(&orphan));
+
+        // With 0s min_age, orphan is reclaimed while live chunk remains untouched.
+        let r2 = store.gc(&keep, Duration::ZERO).unwrap();
+        assert_eq!(r2.scanned, 2);
+        assert_eq!(r2.removed, 1);
+        assert_eq!(r2.bytes_reclaimed, b"orphan-chunk".len() as u64);
+        assert!(store.contains(&live));
+        assert!(!store.contains(&orphan));
+    }
 }
