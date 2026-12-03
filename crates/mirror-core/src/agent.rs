@@ -3,10 +3,11 @@ use crate::apply::{
     lstat_in_root, open_dir_at, open_dir_root, open_regular_at, open_regular_in_root,
     prune_empty_dirs, rename_at, same_inode, same_stat, split_parent, stat_path,
 };
-use crate::coordinator::Receipt;
-use crate::http_util::{authorized, valid_loopback_url, Client};
+use crate::coordinator::{Receipt, DEFAULT_REPO_ID};
+use crate::http_util::{authorized, valid_endpoint_url, Client};
 use crate::model::{
-    valid_path, Change, Digest, Entry, Manifest, Proposal, Snapshot,
+    valid_path, valid_repo_id, AnnounceRequest, Change, Digest, Entry, Manifest, Proposal,
+    Snapshot,
 };
 use crate::store::{create_staging_file, sync_directory, LocalStore};
 use anyhow::{bail, Result};
@@ -75,6 +76,7 @@ pub(crate) struct ApplyIntent {
 }
 
 pub struct Agent {
+    pub repo_id: String,
     pub root_path: PathBuf,
     pub state_path: PathBuf,
     pub peer_secret: String,
@@ -105,12 +107,36 @@ impl Agent {
         quiet: Duration,
         quiesced: bool,
     ) -> Result<Self> {
-        if !valid_loopback_url(&server.url)
+        Self::open_for_repo(
+            DEFAULT_REPO_ID,
+            root_path,
+            state_path,
+            peer_secret,
+            server,
+            quiet,
+            quiesced,
+        )
+    }
+
+    pub fn open_for_repo(
+        repo_id: impl Into<String>,
+        root_path: impl AsRef<Path>,
+        state_path: impl AsRef<Path>,
+        peer_secret: String,
+        server: Client,
+        quiet: Duration,
+        quiesced: bool,
+    ) -> Result<Self> {
+        let repo_id = repo_id.into();
+        if !valid_repo_id(&repo_id) {
+            bail!("invalid repository ID {:?}", repo_id);
+        }
+        if !valid_endpoint_url(&server.url)
             || server.secret.len() < 32
             || peer_secret.len() < 32
             || server.secret == peer_secret
         {
-            bail!("agent requires a loopback coordinator and distinct secrets of at least 32 characters");
+            bail!("agent requires a valid coordinator URL and distinct secrets of at least 32 characters");
         }
         if quiet.is_zero() {
             bail!("settle duration must be positive");
@@ -141,6 +167,7 @@ impl Agent {
 
         let store = LocalStore::new(state_path.join("chunks"));
         let mut agent = Self {
+            repo_id,
             root_path,
             state_path,
             peer_secret,
@@ -157,6 +184,14 @@ impl Agent {
         };
         agent.load()?;
         Ok(agent)
+    }
+
+    fn route(&self, suffix: &str) -> String {
+        if self.repo_id == DEFAULT_REPO_ID {
+            format!("/v1/{}", suffix)
+        } else {
+            format!("/v1/repos/{}/{}", self.repo_id, suffix)
+        }
     }
 
     fn load(&mut self) -> Result<()> {
@@ -250,7 +285,7 @@ impl Agent {
         if self.journal.outbox.is_some() {
             self.publish().await?;
         }
-        let snapshot: Snapshot = self.server.get_json("/v1/snapshot").await?;
+        let snapshot: Snapshot = self.server.get_json(&self.route("snapshot")).await?;
         let mut paths: Vec<String> = snapshot
             .entries
             .iter()
@@ -293,7 +328,7 @@ impl Agent {
 
     async fn publish(&mut self) -> Result<()> {
         let proposal = self.journal.outbox.clone().unwrap();
-        let receipt: Receipt = self.server.post_json("/v1/commit", &proposal).await?;
+        let receipt: Receipt = self.server.post_json(&self.route("commit"), &proposal).await?;
         if receipt.result.len() != proposal.changes.len() {
             bail!("invalid commit response");
         }
@@ -577,16 +612,40 @@ impl Agent {
                 return Err(anyhow::anyhow!("apply {:?}: {}", entry.path, err));
             }
         }
+        let rev = entry.revision.clone();
+        let has_manifest = entry.manifest.is_some();
         self.journal.applied.insert(entry.path.clone(), entry.clone());
         self.journal.intent = None;
         self.observed.remove(&entry.path);
-        self.checkpoint()
+        self.checkpoint()?;
+        if has_manifest {
+            let route = format!("/v1/repos/{}/announce", self.repo_id);
+            let _ = self
+                .server
+                .post_json::<AnnounceRequest, serde_json::Value>(
+                    &route,
+                    &AnnounceRequest {
+                        revisions: vec![rev],
+                    },
+                )
+                .await;
+        }
+        Ok(())
     }
 
     async fn install(&self, intent: &ApplyIntent) -> Result<()> {
         let entry = &intent.incoming;
         let staged = if entry.manifest.is_some() {
-            Some(materialize(&self.server, &self.store, &self.state_path, entry).await?)
+            Some(
+                materialize_for_repo(
+                    &self.repo_id,
+                    &self.server,
+                    &self.store,
+                    &self.state_path,
+                    entry,
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -696,6 +755,16 @@ pub async fn materialize(
     staging: &Path,
     entry: &Entry,
 ) -> Result<NamedTempFile> {
+    materialize_for_repo(DEFAULT_REPO_ID, server, store, staging, entry).await
+}
+
+pub async fn materialize_for_repo(
+    repo_id: &str,
+    server: &Client,
+    store: &LocalStore,
+    staging: &Path,
+    entry: &Entry,
+) -> Result<NamedTempFile> {
     let Some(manifest) = &entry.manifest else {
         bail!("invalid file revision");
     };
@@ -712,14 +781,18 @@ pub async fn materialize(
             let server = server.clone();
             let store = store.clone();
             let rev = entry.revision.clone();
+            let repo = repo_id.to_string();
             let chunk = chunk.clone();
             handles.push(tokio::spawn(async move {
                 match store.read(&chunk.digest) {
                     Ok(bytes) => Ok(bytes),
                     Err(_) => {
-                        let bytes = server
-                            .get_object(&format!("/v1/objects/{}/{}", rev, chunk.digest), &chunk)
-                            .await?;
+                        let route = if repo == DEFAULT_REPO_ID {
+                            format!("/v1/objects/{}/{}", rev, chunk.digest)
+                        } else {
+                            format!("/v1/repos/{}/objects/{}/{}", repo, rev, chunk.digest)
+                        };
+                        let bytes = server.get_object(&route, &chunk).await?;
                         let _ = store.write(&bytes)?;
                         Ok::<Vec<u8>, anyhow::Error>(bytes)
                     }

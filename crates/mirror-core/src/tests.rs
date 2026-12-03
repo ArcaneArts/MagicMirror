@@ -758,3 +758,148 @@ async fn test_verify_entry_protection_rejects_corrupt_chunk() {
         .insert(manifest.chunks[0].digest.clone());
     assert!(coord.verify_entry_protection(&entry).await.is_err());
 }
+
+#[tokio::test]
+async fn test_sqlite_multi_repo_invite_join_and_peer_backed_finder_fetch() {
+    use crate::http_util::Device;
+    use crate::model::{
+        CreateInviteRequest, CreateRepoRequest, InviteToken, JoinRequest, JoinResponse,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let admin_secret = "x".repeat(32);
+    let peer_secret = "p".repeat(32);
+
+    // Start Computer A's peer HTTP server holding a file in its local CAS.
+    let alpha_root = tmp.path().join("alpha");
+    fs::create_dir_all(&alpha_root).unwrap();
+    let payload = b"hello from computer A over LAN without cloud";
+    fs::write(alpha_root.join("readme.txt"), payload).unwrap();
+
+    let alpha_peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let alpha_peer_addr = alpha_peer_listener.local_addr().unwrap();
+
+    // Start SQLite-backed coordinator (no PostgreSQL, no S3!).
+    let coord = Coordinator::open_sqlite(
+        tmp.path().join("coord.sqlite"),
+        tmp.path().join("staging"),
+        vec![Device {
+            id: "alpha".into(),
+            secret: admin_secret.clone(),
+            peer: format!("http://{}", alpha_peer_addr),
+            write: true,
+            principal: "cyberpwn".into(),
+            device_name: "Mac A".into(),
+            host_id: "host-mac-a".into(),
+            role: "admin".into(),
+            revoked: false,
+            repos: vec![],
+        }],
+        peer_secret.clone(),
+        None,
+        false,
+        "http://127.0.0.1:0".into(),
+    )
+    .unwrap();
+
+    let coord_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coord_addr = coord_listener.local_addr().unwrap();
+    let coord_url = format!("http://{}", coord_addr);
+    let router = coord.clone().router();
+    tokio::spawn(async move {
+        let _ = axum::serve(coord_listener, router).await;
+    });
+
+    // 1. Create a named repository "my-workspace" and generate an mm1:... invite key.
+    let admin_client = Client::new(&coord_url, &admin_secret);
+    let repo = coord
+        .ensure_repo(CreateRepoRequest {
+            id: "my-workspace".into(),
+            name: "My Workspace".into(),
+            min_independent_copies: 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(repo.id, "my-workspace");
+
+    let invite_resp = coord
+        .create_invite(
+            "my-workspace",
+            CreateInviteRequest {
+                role: "read".into(),
+                ttl_seconds: 3600,
+                max_uses: 5,
+                advertise_server: coord_url.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(invite_resp.key.starts_with("mm1:"));
+    let decoded = InviteToken::decode(&invite_resp.key).unwrap();
+    assert_eq!(decoded.repo_id, "my-workspace");
+
+    // 2. Computer A's agent syncs alpha_root into "my-workspace".
+    let mut agent_a = Agent::open_for_repo(
+        "my-workspace",
+        &alpha_root,
+        tmp.path().join("alpha-state"),
+        peer_secret,
+        admin_client.clone(),
+        Duration::from_millis(10),
+        false,
+    )
+    .unwrap();
+    let peer_router = agent_a.peer_router();
+    tokio::spawn(async move {
+        let _ = axum::serve(alpha_peer_listener, peer_router).await;
+    });
+    agent_a.sync_once().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    agent_a.sync_once().await.unwrap();
+
+    // 3. Computer A (same host_id) MUST NOT get /projection because no OTHER host holds a copy.
+    assert!(admin_client
+        .get_json::<Snapshot>("/v1/repos/my-workspace/projection")
+        .await
+        .is_err());
+
+    // 4. Computer B (distinct host_id = "host-mac-b") joins using the invite key!
+    let join_resp: JoinResponse = Client::new(&decoded.server, "")
+        .post_json(
+            "/v1/join",
+            &JoinRequest {
+                invite_code: decoded.invite_code,
+                repo_id: decoded.repo_id,
+                device_id: "mac-b".into(),
+                device_name: "Mac B".into(),
+                principal: "friend".into(),
+                host_id: "host-mac-b".into(),
+                peer_url: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_resp.role, "read");
+
+    // 5. Computer B CAN browse /projection (placeholders) and download /files/{rev} directly from Computer A!
+    let client_b = Client::new(&coord_url, &join_resp.secret);
+    let proj: Snapshot = client_b
+        .get_json("/v1/repos/my-workspace/projection")
+        .await
+        .unwrap();
+    let entry = proj.entries.get("readme.txt").expect("projected entry");
+    let http = reqwest::Client::new();
+    let bytes = http
+        .get(format!(
+            "{}/v1/repos/my-workspace/files/{}",
+            coord_url, entry.revision
+        ))
+        .header("Authorization", format!("Bearer {}", join_resp.secret))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), payload);
+}

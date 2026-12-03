@@ -1,4 +1,5 @@
 use anyhow::{bail, Result};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -12,8 +13,7 @@ pub struct Digest(pub String);
 impl Digest {
     pub fn valid(&self) -> bool {
         let value = self.0.as_str();
-        value.len() == 64
-            && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
 
     pub fn as_str(&self) -> &str {
@@ -95,6 +95,13 @@ pub struct ObjectVersion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerPlacement {
+    pub host_id: String,
+    pub verified_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Entry {
     pub path: String,
     pub revision: String,
@@ -102,8 +109,14 @@ pub struct Entry {
     pub origin: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cloud: BTreeMap<Digest, ObjectVersion>,
-    #[serde(rename = "cloudCatalog", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "cloudCatalog",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cloud_catalog: Option<ObjectVersion>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peers: BTreeMap<String, PeerPlacement>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub conflict: bool,
 }
@@ -113,6 +126,7 @@ fn is_false(v: &bool) -> bool {
 }
 
 impl Entry {
+    /// Whether this exact revision is completely retained in the configured cloud backend.
     pub fn protected(&self) -> bool {
         let Some(manifest) = &self.manifest else {
             return false;
@@ -128,6 +142,37 @@ impl Entry {
         }
         !catalog.version.is_empty()
     }
+
+    /// Count how many independent failure domains outside `requester_host` hold a verified complete copy.
+    pub fn independent_copy_count(&self, requester_host: &str, cloud_external: bool) -> u32 {
+        if self.manifest.is_none() {
+            return 0;
+        }
+        let mut count = 0u32;
+        if cloud_external && self.protected() {
+            count += 1;
+        }
+        let mut peer_hosts: HashSet<&str> = HashSet::new();
+        for placement in self.peers.values() {
+            if !placement.host_id.is_empty()
+                && !requester_host.is_empty()
+                && placement.host_id != requester_host
+                && peer_hosts.insert(placement.host_id.as_str())
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn protected_for_host(
+        &self,
+        requester_host: &str,
+        min_copies: u32,
+        cloud_external: bool,
+    ) -> bool {
+        self.independent_copy_count(requester_host, cloud_external) >= min_copies.max(1)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -135,6 +180,193 @@ pub struct Snapshot {
     pub sequence: u64,
     #[serde(default)]
     pub entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoConfig {
+    pub id: String,
+    pub name: String,
+    pub min_independent_copies: u32,
+    pub created_at: i64,
+}
+
+impl Default for RepoConfig {
+    fn default() -> Self {
+        Self {
+            id: "default".into(),
+            name: "Default Collection".into(),
+            min_independent_copies: 1,
+            created_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRepoRequest {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_min_copies")]
+    pub min_independent_copies: u32,
+}
+
+fn default_min_copies() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteRecord {
+    pub code: String,
+    pub repo_id: String,
+    pub role: String,
+    pub expires_at: i64,
+    pub max_uses: u32,
+    pub uses: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInviteRequest {
+    #[serde(default = "default_read_role")]
+    pub role: String,
+    #[serde(default = "default_invite_ttl")]
+    pub ttl_seconds: i64,
+    #[serde(default = "default_max_uses")]
+    pub max_uses: u32,
+    #[serde(default)]
+    pub advertise_server: String,
+}
+
+fn default_read_role() -> String {
+    "read".into()
+}
+fn default_invite_ttl() -> i64 {
+    86400
+}
+fn default_max_uses() -> u32 {
+    10
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteToken {
+    pub server: String,
+    pub repo_id: String,
+    pub repo_name: String,
+    pub invite_code: String,
+    pub role: String,
+}
+
+impl InviteToken {
+    pub fn encode(&self) -> Result<String> {
+        let json = serde_json::to_vec(self)?;
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
+        Ok(format!("mm1:{}", encoded))
+    }
+
+    pub fn decode(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        let Some(payload) = trimmed.strip_prefix("mm1:") else {
+            bail!("invite key must start with mm1:");
+        };
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInviteResponse {
+    pub key: String,
+    pub invite: InviteRecord,
+    pub token: InviteToken,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinRequest {
+    pub invite_code: String,
+    pub repo_id: String,
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub principal: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub peer_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinResponse {
+    pub device_id: String,
+    pub secret: String,
+    pub peer_secret: String,
+    pub repo: RepoConfig,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberView {
+    pub id: String,
+    pub principal: String,
+    pub device_name: String,
+    pub role: String,
+    pub peer: String,
+    pub host_id: String,
+    pub write: bool,
+    pub revoked: bool,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMemberRequest {
+    pub role: Option<String>,
+    pub revoked: Option<bool>,
+    pub peer: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnounceRequest {
+    pub revisions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvent {
+    pub timestamp: i64,
+    pub kind: String,
+    pub path: String,
+    pub detail: String,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoActivity {
+    pub repo_id: String,
+    pub sequence: u64,
+    pub total_files: usize,
+    pub protected_files: usize,
+    pub conflicts: usize,
+    pub active_peers: usize,
+    pub bytes_served: u64,
+    pub recent: Vec<ActivityEvent>,
+}
+
+pub fn valid_repo_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
 pub fn valid_path(value: &str) -> bool {
