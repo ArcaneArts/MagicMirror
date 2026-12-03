@@ -42,12 +42,13 @@ pnpm build
 pnpm tauri dev
 ```
 
-To package a macOS `.app` bundle:
+To build a unified signed macOS `Magic Mirror.app` bundle (embedding the Tauri tray app, `mirror-fp-helper`, `MirrorProvider.appex`, and `MirrorFinderSync.appex`) and install it into `~/Applications`:
 
 ```sh
-cd apps/desktop
-pnpm tauri build --bundles app
+./scripts/build_macos_app.sh --debug --install
 ```
+
+On launch, the desktop app automatically registers both macOS extensions (`pluginkit` + LaunchServices), prepares the shared App Group container, and shows a compact **Finder Integration** setup banner with a 1-click **System Settings** button if macOS still requires toggling the extension on.
 
 The desktop app persists its local configuration to `~/Library/Application Support/MagicMirror/desktop-state.json` (mode `0600`), enforces the offload safety floor (`>= 1` independent copy), and streams live snapshot, protection, pending-revision, and conflict telemetry when pointed at a running loopback coordinator with a device token.
 

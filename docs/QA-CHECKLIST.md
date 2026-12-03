@@ -15,22 +15,12 @@ python3 scripts/acceptance.py minio --minio-bin /path/to/minio
 ## 2. Two-Computer Resilio-Style LAN Sync & Finder Cloud Icons (No Cloud Required)
 
 ### Prerequisites on both Macs
-1. Install the signed Swift File Provider host (`Magic Mirror.app` from `macos/`) into `~/Applications/Magic Mirror.app`:
+1. Build and install the unified signed `Magic Mirror.app` (Tauri tray app + embedded `MirrorProvider.appex`, `MirrorFinderSync.appex`, and `mirror-fp-helper`) into `~/Applications/Magic Mirror.app`:
    ```sh
-   TEAM=<your-team-id>
-   SIGNING_IDENTITY=<your-signing-hash>
-   xcodegen generate --spec macos/project.yml
-   xcodebuild -project macos/MagicMirror.xcodeproj -scheme MagicMirror \
-     -configuration Debug -derivedDataPath .build/macos \
-     DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
-     MIRROR_APP_GROUP="$TEAM.art.arcane.magicmirror" build
-   ditto '.build/macos/Build/Products/Debug/Magic Mirror.app' "$HOME/Applications/Magic Mirror.app"
+   ./scripts/build_macos_app.sh --debug --install
    ```
-2. Launch the Tauri system tray app on both Macs:
-   ```sh
-   cd apps/desktop && pnpm tauri dev
-   ```
-   *(Or bundle with `pnpm tauri build --bundles app` and run `Magic Mirror.app` from `target/release/bundle/macos/`.)*
+   *(Pass `--team` and `--identity` if you have multiple signing certificates; otherwise the script auto-detects your local Apple Development identity. On startup, Magic Mirror automatically registers both extensions and surfaces a guided **Finder Integration** banner if macOS requires toggling them on in **System Settings → Login Items & Extensions**.)*
+2. Launch `~/Applications/Magic Mirror.app` (or `cd apps/desktop && pnpm tauri dev` during UI iteration — dev mode automatically detects and syncs the extension host into `~/Applications`).
 
 ### Walkthrough
 - [ ] **Computer A — Share a folder:**
@@ -63,11 +53,7 @@ python3 scripts/acceptance.py minio --minio-bin /path/to/minio
 
 ## 4. Finder Right-Click `Magic Mirror >` Menu, Disconnect/Connect & Destroy
 
-Enable the embedded Finder Sync extension after installing `Magic Mirror.app` into `~/Applications`:
-```sh
-pluginkit -a "$HOME/Applications/Magic Mirror.app/Contents/PlugIns/MirrorFinderSync.appex"
-pluginkit -e use -i art.arcane.magicmirror.findersync
-```
+The desktop app registers `art.arcane.magicmirror.findersync` and `art.arcane.magicmirror.provider` automatically on startup (or via **Settings → Finder Integration → Re-register**). If macOS holds the extension disabled until user approval, click **System Settings** in the tray banner to toggle **Magic Mirror Finder** on under **Login Items & Extensions**; the banner clears automatically once enabled.
 
 - [ ] **Right-click any folder -> `Magic Mirror > Create Seed Mirror`**: Creates a seed mirror defaulted to the folder's basename, starts syncing, and copies the `mm1:` invite key.
 - [ ] **Right-click any empty folder -> `Magic Mirror > Create Mirror…`**: Opens the tray UI modal pre-filled with the folder path and folder basename + key input. Pasting an `mm1:` key and saving mounts the on-demand cloud placeholders with native Finder cloud download icons.

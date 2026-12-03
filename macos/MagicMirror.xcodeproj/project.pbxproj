@@ -12,6 +12,9 @@
 		37643C0CBE3B43ACD3C6344F /* FinderSync.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A77A16D233E19044BE920553 /* FinderSync.framework */; };
 		49E63BAF70678F43227B4432 /* MirrorProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81251714310BCC396089090D /* MirrorProvider.swift */; };
 		4C60885A43A2FE1E66BCAE36 /* FinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A03CC6D475F2A626A2B0842 /* FinderSync.swift */; };
+		4CC1A35BE0218BBBCACD68C1 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B71019C42B2AB9051B30659 /* FileProvider.framework */; };
+		734D0D069BE98F5C49A0494E /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49679949D778D491CD5AF702 /* Catalog.swift */; };
+		853D538B17B03D92E829E4AA /* MirrorFPHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 978FE33CD4FAF38BB16AE07A /* MirrorFPHelper.swift */; };
 		8A072580E133AD57E99381CF /* MirrorProvider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 8858FDA5809B34943E931DEE /* MirrorProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E49096CF5C4FD42FC7CDEFF4 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B71019C42B2AB9051B30659 /* FileProvider.framework */; };
 		E82ED6E6AA10F010DE8125EE /* MirrorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D857B9EDE399011BEBFD63AF /* MirrorApp.swift */; };
@@ -51,14 +54,17 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0459CB4F4D8635B9688AEC3C /* MirrorFPHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = MirrorFPHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		1A03CC6D475F2A626A2B0842 /* FinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderSync.swift; sourceTree = "<group>"; };
 		3AEEB1D31DEB1193B5D734CF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		49679949D778D491CD5AF702 /* Catalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
 		68904CAB593294E2BF7D02B8 /* MirrorFinderSync.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MirrorFinderSync.entitlements; sourceTree = "<group>"; };
+		725BB09BD27ABCA7DAD0D780 /* MirrorFPHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MirrorFPHelper.entitlements; sourceTree = "<group>"; };
 		7E2646B53C7A61B358B54DDA /* MagicMirror.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MagicMirror.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		81251714310BCC396089090D /* MirrorProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorProvider.swift; sourceTree = "<group>"; };
 		8858FDA5809B34943E931DEE /* MirrorProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MirrorProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		8D2C5C4C98E028669C255707 /* MirrorFinderSync.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MirrorFinderSync.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		978FE33CD4FAF38BB16AE07A /* MirrorFPHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorFPHelper.swift; sourceTree = "<group>"; };
 		9B71019C42B2AB9051B30659 /* FileProvider.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FileProvider.framework; path = System/Library/Frameworks/FileProvider.framework; sourceTree = SDKROOT; };
 		A77A16D233E19044BE920553 /* FinderSync.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FinderSync.framework; path = System/Library/Frameworks/FinderSync.framework; sourceTree = SDKROOT; };
 		D857B9EDE399011BEBFD63AF /* MirrorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MirrorApp.swift; sourceTree = "<group>"; };
@@ -85,6 +91,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E281697284437DBD977C62B5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4CC1A35BE0218BBBCACD68C1 /* FileProvider.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -93,6 +107,7 @@
 			children = (
 				9ED8E32A878B73AB10B15531 /* App */,
 				309C092C33CBE0F9FF71A0B9 /* FinderSync */,
+				7D0180CF3317586A3C38056D /* Helper */,
 				6C57B028D41C98968DA36333 /* Provider */,
 				4F08636D45F60F4E2F8D3918 /* Shared */,
 				38A865536165AB51EFE67E98 /* Frameworks */,
@@ -137,6 +152,15 @@
 			path = Provider;
 			sourceTree = "<group>";
 		};
+		7D0180CF3317586A3C38056D /* Helper */ = {
+			isa = PBXGroup;
+			children = (
+				725BB09BD27ABCA7DAD0D780 /* MirrorFPHelper.entitlements */,
+				978FE33CD4FAF38BB16AE07A /* MirrorFPHelper.swift */,
+			);
+			path = Helper;
+			sourceTree = "<group>";
+		};
 		9ED8E32A878B73AB10B15531 /* App */ = {
 			isa = PBXGroup;
 			children = (
@@ -152,6 +176,7 @@
 			children = (
 				7E2646B53C7A61B358B54DDA /* MagicMirror.app */,
 				8D2C5C4C98E028669C255707 /* MirrorFinderSync.appex */,
+				0459CB4F4D8635B9688AEC3C /* MirrorFPHelper */,
 				8858FDA5809B34943E931DEE /* MirrorProvider.appex */,
 			);
 			name = Products;
@@ -216,6 +241,24 @@
 			productReference = 8D2C5C4C98E028669C255707 /* MirrorFinderSync.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		B6D89B99F9828B6A4AC46BBE /* MirrorFPHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 290A3601B5806A08E289A0FF /* Build configuration list for PBXNativeTarget "MirrorFPHelper" */;
+			buildPhases = (
+				375E13E448C5F7B37EBE4CEF /* Sources */,
+				E281697284437DBD977C62B5 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MirrorFPHelper;
+			packageProductDependencies = (
+			);
+			productName = MirrorFPHelper;
+			productReference = 0459CB4F4D8635B9688AEC3C /* MirrorFPHelper */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -232,6 +275,9 @@
 						ProvisioningStyle = Automatic;
 					};
 					8511756CCB2F907E5E0E2FD2 = {
+						ProvisioningStyle = Automatic;
+					};
+					B6D89B99F9828B6A4AC46BBE = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -253,6 +299,7 @@
 				3A53CF5ACEBACF23B991758C /* MagicMirror */,
 				26A70E60DB8FFF24D633BE86 /* MirrorProvider */,
 				8511756CCB2F907E5E0E2FD2 /* MirrorFinderSync */,
+				B6D89B99F9828B6A4AC46BBE /* MirrorFPHelper */,
 			);
 		};
 /* End PBXProject section */
@@ -264,6 +311,15 @@
 			files = (
 				E9B66FB95D34A6F112740309 /* Catalog.swift in Sources */,
 				E82ED6E6AA10F010DE8125EE /* MirrorApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		375E13E448C5F7B37EBE4CEF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				734D0D069BE98F5C49A0494E /* Catalog.swift in Sources */,
+				853D538B17B03D92E829E4AA /* MirrorFPHelper.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -362,6 +418,21 @@
 			};
 			name = Release;
 		};
+		1388436C673333B2432C5622 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Helper/MirrorFPHelper.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.magicmirror.fphelper;
+				PRODUCT_NAME = "mirror-fp-helper";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
 		2FC7A6F7B847F4D5894D7127 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -395,6 +466,21 @@
 				SDKROOT = macosx;
 			};
 			name = Release;
+		};
+		6B0064761FEAD138718423DA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Helper/MirrorFPHelper.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.magicmirror.fphelper;
+				PRODUCT_NAME = "mirror-fp-helper";
+				SDKROOT = macosx;
+			};
+			name = Debug;
 		};
 		76630FCD20A27334E33EACB6 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -541,6 +627,15 @@
 			buildConfigurations = (
 				8D5349A8285CC3BCC0ECB7BC /* Debug */,
 				2FC7A6F7B847F4D5894D7127 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		290A3601B5806A08E289A0FF /* Build configuration list for PBXNativeTarget "MirrorFPHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6B0064761FEAD138718423DA /* Debug */,
+				1388436C673333B2432C5622 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

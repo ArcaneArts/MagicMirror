@@ -83,3 +83,25 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FinderSync
     dependencies:
       - sdk: FinderSync.framework
+  MirrorFPHelper:
+    type: tool
+    platform: macOS
+    sources: [Helper, Shared]
+    settings:
+      base:
+        PRODUCT_NAME: mirror-fp-helper
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.magicmirror.fphelper
+        CODE_SIGN_ENTITLEMENTS: Helper/MirrorFPHelper.entitlements
+    dependencies:
+      - sdk: FileProvider.framework
+schemes:
+  MagicMirror:
+    build:
+      targets:
+        MagicMirror: all
+  MagicMirrorExtensions:
+    build:
+      targets:
+        MirrorProvider: all
+        MirrorFinderSync: all
+        MirrorFPHelper: all
