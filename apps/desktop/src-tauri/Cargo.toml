@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1.0"
+axum = "0.8"
 dirs = "6.0"
 mirror-core = { path = "../../../crates/mirror-core" }
 serde = { version = "1.0", features = ["derive"] }
@@ -26,5 +27,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
 [dev-dependencies]
-axum = "0.8"
 tempfile = "3.15"

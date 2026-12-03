@@ -1,6 +1,8 @@
 use anyhow::Result;
-use mirror_core::http_util::{valid_loopback_url, Client};
-use mirror_core::model::Snapshot;
+use mirror_core::agent::random_id;
+use mirror_core::coordinator::DEFAULT_REPO_ID;
+use mirror_core::http_util::{detect_lan_ip, local_host_id, valid_endpoint_url, Client};
+use mirror_core::model::{ActivityEvent, RepoActivity, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +16,10 @@ pub struct Membership {
     pub role: String,
     pub peer_url: String,
     pub status: String,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub last_seen: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,6 +32,24 @@ pub struct SyncGroup {
     pub backends: Vec<String>,
     pub min_independent_copies: u32,
     pub enabled: bool,
+    #[serde(default = "default_repo_id")]
+    pub repo_id: String,
+    #[serde(default)]
+    pub remote_server: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_secret: String,
+    #[serde(default)]
+    pub peer_secret: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub finder_domain_id: String,
+}
+
+fn default_repo_id() -> String {
+    DEFAULT_REPO_ID.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +62,39 @@ pub struct AppSettings {
     pub start_minimized_to_tray: bool,
     pub launch_at_login: bool,
     pub quiesced_git_enabled: bool,
+    #[serde(default = "default_true")]
+    pub embedded_coordinator_enabled: bool,
+    #[serde(default = "default_coord_port")]
+    pub coordinator_port: u16,
+    #[serde(default = "default_true")]
+    pub allow_lan: bool,
+    #[serde(default)]
+    pub advertise_url: String,
+    #[serde(default)]
+    pub s3_endpoint: String,
+    #[serde(default)]
+    pub s3_bucket: String,
+    #[serde(default)]
+    pub s3_access_key: String,
+    #[serde(default)]
+    pub s3_secret_key: String,
+    #[serde(default)]
+    pub s3_external: bool,
+    #[serde(default)]
+    pub gcs_bucket: String,
+    #[serde(default)]
+    pub gcs_endpoint: String,
+    #[serde(default)]
+    pub gcs_token: String,
+    #[serde(default)]
+    pub gcs_external: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_coord_port() -> u16 {
+    8100
 }
 
 impl Default for AppSettings {
@@ -50,6 +107,19 @@ impl Default for AppSettings {
             start_minimized_to_tray: true,
             launch_at_login: false,
             quiesced_git_enabled: false,
+            embedded_coordinator_enabled: true,
+            coordinator_port: 8100,
+            allow_lan: true,
+            advertise_url: String::new(),
+            s3_endpoint: String::new(),
+            s3_bucket: String::new(),
+            s3_access_key: String::new(),
+            s3_secret_key: String::new(),
+            s3_external: false,
+            gcs_bucket: String::new(),
+            gcs_endpoint: String::new(),
+            gcs_token: String::new(),
+            gcs_external: false,
         }
     }
 }
@@ -58,6 +128,12 @@ impl Default for AppSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopState {
     pub paused: bool,
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub local_peer_secret: String,
+    #[serde(default)]
+    pub local_admin_secret: String,
     pub memberships: Vec<Membership>,
     pub groups: Vec<SyncGroup>,
     pub settings: AppSettings,
@@ -65,49 +141,49 @@ pub struct DesktopState {
 
 impl Default for DesktopState {
     fn default() -> Self {
+        let host_id = local_host_id();
         Self {
             paused: false,
-            memberships: vec![
-                Membership {
-                    id: "alpha".into(),
-                    principal: "cyberpwn".into(),
-                    device_name: "Primary Workstation".into(),
-                    role: "admin".into(),
-                    peer_url: "http://127.0.0.1:8101".into(),
-                    status: "active".into(),
-                },
-                Membership {
-                    id: "finder".into(),
-                    principal: "cyberpwn".into(),
-                    device_name: "Finder On-Demand View".into(),
-                    role: "read".into(),
-                    peer_url: String::new(),
-                    status: "active".into(),
-                },
-            ],
-            groups: vec![SyncGroup {
-                id: "grp-default".into(),
-                name: "Primary Workspace".into(),
-                root_path: "~/development/workspace".into(),
-                mode: "on-demand".into(),
-                backends: vec!["Local Peer".into(), "MinIO / S3".into()],
-                min_independent_copies: 1,
-                enabled: true,
+            host_id: host_id.clone(),
+            local_peer_secret: random_id(),
+            local_admin_secret: random_id(),
+            memberships: vec![Membership {
+                id: "local-admin".into(),
+                principal: whoami_name(),
+                device_name: "This Mac (Operator)".into(),
+                role: "admin".into(),
+                peer_url: String::new(),
+                status: "active".into(),
+                host_id,
+                last_seen: 0,
             }],
+            groups: Vec::new(),
             settings: AppSettings::default(),
         }
     }
+}
+
+fn whoami_name() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "owner".into())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveCoordinatorStatus {
     pub connected: bool,
+    pub embedded_running: bool,
+    pub advertise_url: String,
+    pub active_workers: Vec<String>,
     pub sequence: u64,
     pub total_files: usize,
     pub protected_files: usize,
     pub pending_protection: Vec<String>,
     pub conflicts: Vec<String>,
+    pub active_peers: usize,
+    pub bytes_served: u64,
+    pub recent_events: Vec<ActivityEvent>,
     pub projection_available: bool,
     pub error: Option<String>,
 }
@@ -127,26 +203,57 @@ pub struct StateStore {
 impl StateStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
-        let state = if path.exists() {
+        let mut state: DesktopState = if path.exists() {
             let raw = fs::read(&path)?;
             serde_json::from_slice(&raw).unwrap_or_default()
         } else {
             DesktopState::default()
         };
+        if state.host_id.is_empty() {
+            state.host_id = local_host_id();
+        }
+        if state.local_peer_secret.len() < 32 {
+            state.local_peer_secret = random_id();
+        }
+        if state.local_admin_secret.len() < 32 {
+            state.local_admin_secret = random_id();
+        }
         let mut store = Self { path, state };
         store.enforce_safety_floors();
         Ok(store)
     }
 
-    pub fn default_path() -> PathBuf {
+    pub fn default_dir() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("MagicMirror")
-            .join("desktop-state.json")
+    }
+
+    pub fn default_path() -> PathBuf {
+        Self::default_dir().join("desktop-state.json")
     }
 
     pub fn state(&self) -> DesktopState {
         self.state.clone()
+    }
+
+    pub fn effective_advertise_url(&self) -> String {
+        if !self.state.settings.advertise_url.trim().is_empty() {
+            return self
+                .state
+                .settings
+                .advertise_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+        }
+        let port = self.state.settings.coordinator_port;
+        if self.state.settings.allow_lan {
+            if let Some(ip) = detect_lan_ip() {
+                return format!("http://{}:{}", ip, port);
+            }
+        }
+        format!("http://127.0.0.1:{}", port)
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Result<DesktopState> {
@@ -173,6 +280,9 @@ impl StateStore {
 
     pub fn upsert_group(&mut self, mut group: SyncGroup) -> Result<DesktopState> {
         group.min_independent_copies = group.min_independent_copies.max(1);
+        if group.repo_id.is_empty() {
+            group.repo_id = DEFAULT_REPO_ID.to_string();
+        }
         if let Some(existing) = self.state.groups.iter_mut().find(|g| g.id == group.id) {
             *existing = group;
         } else {
@@ -198,6 +308,9 @@ impl StateStore {
     fn enforce_safety_floors(&mut self) {
         self.state.settings.quiet_settle_seconds = self.state.settings.quiet_settle_seconds.max(1);
         self.state.settings.default_min_copies = self.state.settings.default_min_copies.max(1);
+        if self.state.settings.coordinator_port == 0 {
+            self.state.settings.coordinator_port = 8100;
+        }
         for group in &mut self.state.groups {
             group.min_independent_copies = group.min_independent_copies.max(1);
         }
@@ -225,76 +338,156 @@ impl StateStore {
     }
 }
 
-pub async fn fetch_live_status(settings: &AppSettings) -> LiveCoordinatorStatus {
-    if settings.device_token.len() < 32 {
+pub async fn fetch_live_status(
+    settings: &AppSettings,
+    fallback_token: &str,
+    embedded_running: bool,
+    advertise_url: String,
+    active_workers: Vec<String>,
+    groups: &[SyncGroup],
+) -> LiveCoordinatorStatus {
+    let token = if settings.device_token.len() >= 32 {
+        settings.device_token.as_str()
+    } else if embedded_running && fallback_token.len() >= 32 {
+        fallback_token
+    } else {
         return LiveCoordinatorStatus {
+            embedded_running,
+            advertise_url,
+            active_workers,
             error: Some(
-                "Configure a 32+ character device token in Settings to stream live coordinator status."
+                "Configure a 32+ character device token in Settings or enable the embedded coordinator."
                     .into(),
             ),
             ..Default::default()
         };
-    }
-    if !valid_loopback_url(&settings.coordinator_url) {
+    };
+    let coord_url = if embedded_running && settings.device_token.len() < 32 {
+        format!("http://127.0.0.1:{}", settings.coordinator_port)
+    } else {
+        settings.coordinator_url.clone()
+    };
+    if !valid_endpoint_url(&coord_url) {
         return LiveCoordinatorStatus {
-            error: Some("Coordinator URL must be a numeric loopback HTTP endpoint in v1.".into()),
+            embedded_running,
+            advertise_url,
+            active_workers,
+            error: Some("Coordinator URL must be a valid HTTP or HTTPS endpoint.".into()),
             ..Default::default()
         };
     }
-    let client = Client::new(&settings.coordinator_url, &settings.device_token);
-    let head: Snapshot = match client.get_json("/v1/snapshot").await {
-        Ok(s) => s,
-        Err(err) => {
-            return LiveCoordinatorStatus {
-                error: Some(format!("Coordinator unreachable: {}", err)),
-                ..Default::default()
-            };
-        }
-    };
-    let (projection, projection_available) = match client.get_json::<Snapshot>("/v1/projection").await {
-        Ok(proj) => (Some(proj), true),
-        Err(_) => (None, false),
-    };
+
+    let client = Client::new(&coord_url, token);
+    let mut repo_ids: Vec<String> = groups
+        .iter()
+        .filter(|g| g.remote_server.is_empty() && !g.repo_id.is_empty())
+        .map(|g| g.repo_id.clone())
+        .collect();
+    if repo_ids.is_empty() {
+        repo_ids.push(DEFAULT_REPO_ID.to_string());
+    }
+    repo_ids.sort();
+    repo_ids.dedup();
 
     let mut total_files = 0usize;
     let mut protected_files = 0usize;
+    let mut max_seq = 0u64;
     let mut pending_protection = Vec::new();
     let mut conflicts = Vec::new();
+    let mut active_peers = 0usize;
+    let mut bytes_served = 0u64;
+    let mut recent_events = Vec::new();
+    let mut any_connected = false;
+    let mut any_projection = false;
+    let mut last_err = None;
 
-    for (path, entry) in &head.entries {
-        if entry.manifest.is_none() {
-            continue;
+    for repo_id in repo_ids {
+        let snap_route = if repo_id == DEFAULT_REPO_ID {
+            "/v1/snapshot".to_string()
+        } else {
+            format!("/v1/repos/{}/snapshot", repo_id)
+        };
+        let proj_route = if repo_id == DEFAULT_REPO_ID {
+            "/v1/projection".to_string()
+        } else {
+            format!("/v1/repos/{}/projection", repo_id)
+        };
+        let act_route = format!("/v1/repos/{}/activity", repo_id);
+
+        let head: Snapshot = match client.get_json(&snap_route).await {
+            Ok(s) => {
+                any_connected = true;
+                s
+            }
+            Err(err) => {
+                last_err = Some(format!("Coordinator unreachable: {}", err));
+                continue;
+            }
+        };
+        max_seq = max_seq.max(head.sequence);
+        let projection = client.get_json::<Snapshot>(&proj_route).await.ok();
+        if projection.is_some() {
+            any_projection = true;
         }
-        total_files += 1;
-        if entry.conflict {
-            conflicts.push(path.clone());
+        if let Ok(act) = client.get_json::<RepoActivity>(&act_route).await {
+            active_peers = active_peers.max(act.active_peers);
+            bytes_served = bytes_served.max(act.bytes_served);
+            recent_events.extend(act.recent);
         }
-        let is_projected = projection
-            .as_ref()
-            .and_then(|p| p.entries.get(path))
-            .map(|p| p.revision == entry.revision)
-            .unwrap_or(false);
-        if is_projected {
-            protected_files += 1;
-        } else if projection_available {
-            pending_protection.push(path.clone());
+
+        for (path, entry) in &head.entries {
+            if entry.manifest.is_none() {
+                continue;
+            }
+            total_files += 1;
+            let display = if repo_id == DEFAULT_REPO_ID {
+                path.clone()
+            } else {
+                format!("{}:{}", repo_id, path)
+            };
+            if entry.conflict {
+                conflicts.push(display.clone());
+            }
+            let is_projected = projection
+                .as_ref()
+                .and_then(|p| p.entries.get(path))
+                .map(|p| p.revision == entry.revision)
+                .unwrap_or(false);
+            if is_projected {
+                protected_files += 1;
+            } else if projection.is_some() {
+                pending_protection.push(display);
+            }
         }
     }
+
     pending_protection.sort();
     conflicts.sort();
+    recent_events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    recent_events.truncate(20);
 
     LiveCoordinatorStatus {
-        connected: true,
-        sequence: head.sequence,
+        connected: any_connected,
+        embedded_running,
+        advertise_url,
+        active_workers,
+        sequence: max_seq,
         total_files,
         protected_files,
         pending_protection,
         conflicts,
-        projection_available,
-        error: if projection_available {
-            None
+        active_peers,
+        bytes_served,
+        recent_events,
+        projection_available: any_projection,
+        error: if any_connected {
+            if any_projection {
+                None
+            } else {
+                Some("Connected — waiting for a second peer or cloud backend before Finder offload.".into())
+            }
         } else {
-            Some("Connected to peer coordinator (no external cloud provider configured).".into())
+            last_err
         },
     }
 }
@@ -319,6 +512,13 @@ mod tests {
                 backends: vec!["Local Peer".into()],
                 min_independent_copies: 0,
                 enabled: true,
+                repo_id: "test-repo".into(),
+                remote_server: String::new(),
+                device_id: String::new(),
+                device_secret: String::new(),
+                peer_secret: String::new(),
+                role: "admin".into(),
+                finder_domain_id: String::new(),
             })
             .unwrap();
         let grp = state.groups.iter().find(|g| g.id == "grp-zero").unwrap();
@@ -332,6 +532,8 @@ mod tests {
                 role: "write".into(),
                 peer_url: "http://127.0.0.1:8105".into(),
                 status: "active".into(),
+                host_id: "host-air".into(),
+                last_seen: 0,
             })
             .unwrap();
         store.set_paused(true).unwrap();
@@ -343,19 +545,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_fetch_live_status_requires_token_and_loopback() {
-        let missing = fetch_live_status(&AppSettings::default()).await;
+    async fn test_fetch_live_status_requires_token_and_valid_url() {
+        let missing =
+            fetch_live_status(&AppSettings::default(), "", false, String::new(), vec![], &[]).await;
         assert!(!missing.connected);
         assert!(missing.error.is_some());
 
-        let bad_url = fetch_live_status(&AppSettings {
-            coordinator_url: "https://example.com".into(),
-            device_token: "a".repeat(32),
-            ..Default::default()
-        })
+        let bad_url = fetch_live_status(
+            &AppSettings {
+                coordinator_url: "ftp://invalid".into(),
+                device_token: "a".repeat(32),
+                ..Default::default()
+            },
+            "",
+            false,
+            String::new(),
+            vec![],
+            &[],
+        )
         .await;
         assert!(!bad_url.connected);
-        assert!(bad_url.error.unwrap().contains("loopback"));
+        assert!(bad_url.error.unwrap().contains("HTTP"));
     }
 
     #[tokio::test]
@@ -424,11 +634,18 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let status = fetch_live_status(&AppSettings {
-            coordinator_url: format!("http://{}", addr),
-            device_token: "t".repeat(32),
-            ..Default::default()
-        })
+        let status = fetch_live_status(
+            &AppSettings {
+                coordinator_url: format!("http://{}", addr),
+                device_token: "t".repeat(32),
+                ..Default::default()
+            },
+            "",
+            false,
+            String::new(),
+            vec![],
+            &[],
+        )
         .await;
         assert!(status.connected);
         assert_eq!(status.sequence, 7);

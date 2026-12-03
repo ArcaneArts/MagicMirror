@@ -9,6 +9,8 @@ export interface Membership {
   role: MemberRole;
   peerUrl: string;
   status: MemberStatus;
+  hostId?: string;
+  lastSeen?: number;
 }
 
 export interface SyncGroup {
@@ -19,6 +21,13 @@ export interface SyncGroup {
   backends: string[];
   minIndependentCopies: number;
   enabled: boolean;
+  repoId: string;
+  remoteServer: string;
+  deviceId: string;
+  deviceSecret: string;
+  peerSecret: string;
+  role: string;
+  finderDomainId: string;
 }
 
 export interface AppSettings {
@@ -29,22 +38,52 @@ export interface AppSettings {
   startMinimizedToTray: boolean;
   launchAtLogin: boolean;
   quiescedGitEnabled: boolean;
+  embeddedCoordinatorEnabled: boolean;
+  coordinatorPort: number;
+  allowLan: boolean;
+  advertiseUrl: string;
+  s3Endpoint: string;
+  s3Bucket: string;
+  s3AccessKey: string;
+  s3SecretKey: string;
+  s3External: boolean;
+  gcsBucket: string;
+  gcsEndpoint: string;
+  gcsToken: string;
+  gcsExternal: boolean;
 }
 
 export interface DesktopState {
   paused: boolean;
+  hostId: string;
+  localPeerSecret: string;
+  localAdminSecret: string;
   memberships: Membership[];
   groups: SyncGroup[];
   settings: AppSettings;
 }
 
+export interface ActivityEvent {
+  timestamp: number;
+  kind: string;
+  path: string;
+  detail: string;
+  bytes: number;
+}
+
 export interface LiveCoordinatorStatus {
   connected: boolean;
+  embeddedRunning: boolean;
+  advertiseUrl: string;
+  activeWorkers: string[];
   sequence: number;
   totalFiles: number;
   protectedFiles: number;
   pendingProtection: string[];
   conflicts: string[];
+  activePeers: number;
+  bytesServed: number;
+  recentEvents: ActivityEvent[];
   projectionAvailable: boolean;
   error?: string | null;
 }
@@ -52,4 +91,44 @@ export interface LiveCoordinatorStatus {
 export interface DashboardSnapshot {
   state: DesktopState;
   live: LiveCoordinatorStatus;
+}
+
+export interface ShareFolderRequest {
+  name: string;
+  rootPath: string;
+  mode: FolderMode;
+  minIndependentCopies: number;
+}
+
+export interface ShareFolderResponse {
+  state: DesktopState;
+  group: SyncGroup;
+  readInviteKey: string;
+  writeInviteKey: string;
+}
+
+export interface JoinRepositoryRequest {
+  inviteKey: string;
+  mode: FolderMode;
+  destinationPath: string;
+  deviceName: string;
+  principal: string;
+}
+
+export interface JoinRepositoryResponse {
+  state: DesktopState;
+  group: SyncGroup;
+  finderNotice?: string | null;
+}
+
+export interface LiveMemberView {
+  id: string;
+  principal: string;
+  deviceName: string;
+  role: string;
+  peer: string;
+  hostId: string;
+  write: boolean;
+  revoked: boolean;
+  lastSeen: number;
 }

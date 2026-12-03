@@ -130,6 +130,7 @@ export default function App() {
           <TabsContent value="memberships">
             <MembershipsPanel
               memberships={state.memberships}
+              groups={state.groups}
               onUpsert={async (member) => {
                 const updated = await upsertMembership(member);
                 setSnapshot({ state: updated, live });
@@ -144,13 +145,20 @@ export default function App() {
           <TabsContent value="groups">
             <GroupsPanel
               groups={state.groups}
+              activeWorkers={live.activeWorkers}
+              onStateChange={(updated) => {
+                setSnapshot({ state: updated, live });
+                void refresh();
+              }}
               onUpsert={async (group) => {
                 const updated = await upsertGroup(group);
                 setSnapshot({ state: updated, live });
+                void refresh();
               }}
               onRemove={async (id) => {
                 const updated = await removeGroup(id);
                 setSnapshot({ state: updated, live });
+                void refresh();
               }}
             />
           </TabsContent>
@@ -158,6 +166,7 @@ export default function App() {
           <TabsContent value="settings">
             <SettingsPanel
               settings={state.settings}
+              advertiseUrl={live.advertiseUrl}
               onSave={async (nextSettings) => {
                 const refreshed = await saveSettings(nextSettings);
                 setSnapshot(refreshed);

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CloudOff,
   FolderSync,
+  Radio,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -17,10 +18,16 @@ interface OverviewPanelProps {
   live: LiveCoordinatorStatus;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export function OverviewPanel({ state, live }: OverviewPanelProps) {
   const protectionPct =
     live.totalFiles > 0 ? Math.round((live.protectedFiles / live.totalFiles) * 100) : 100;
-  const activeMembers = state.memberships.filter((m) => m.status === "active").length;
   const enabledGroups = state.groups.filter((g) => g.enabled).length;
 
   return (
@@ -36,7 +43,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
               {live.connected ? `#${live.sequence}` : "—"}
             </div>
             <p className="text-[10px] text-muted-foreground">
-              {live.connected ? "Coordinator live" : "Offline / Idle"}
+              {live.embeddedRunning ? "Embedded Rust live" : live.connected ? "Connected" : "Standby"}
             </p>
           </CardContent>
         </Card>
@@ -44,26 +51,28 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
         <Card>
           <CardContent className="p-3">
             <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Members</span>
-              <Users className="h-3.5 w-3.5 text-primary" />
+              <span className="text-[11px]">Workers</span>
+              <FolderSync className="h-3.5 w-3.5 text-primary" />
             </div>
             <div className="mt-1.5 text-lg font-semibold tabular-nums">
-              {activeMembers}/{state.memberships.length}
+              {live.activeWorkers.length}/{enabledGroups}
             </div>
-            <p className="text-[10px] text-muted-foreground">Active devices</p>
+            <p className="text-[10px] text-muted-foreground">
+              Served {formatBytes(live.bytesServed)}
+            </p>
           </CardContent>
         </Card>
 
         <Card>
           <CardContent className="p-3">
             <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Groups</span>
-              <FolderSync className="h-3.5 w-3.5 text-primary" />
+              <span className="text-[11px]">Peers</span>
+              <Users className="h-3.5 w-3.5 text-primary" />
             </div>
             <div className="mt-1.5 text-lg font-semibold tabular-nums">
-              {enabledGroups}/{state.groups.length}
+              {live.activePeers}
             </div>
-            <p className="text-[10px] text-muted-foreground">Enabled collections</p>
+            <p className="text-[10px] text-muted-foreground">Active in last 60s</p>
           </CardContent>
         </Card>
       </div>
@@ -80,8 +89,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
             </Badge>
           </div>
           <CardDescription>
-            Files become offload-eligible only after an independent provider verifies and retains
-            the exact revision.
+            LAN coordinator: <span className="font-mono">{live.advertiseUrl || "—"}</span>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2.5">
@@ -157,6 +165,41 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-1.5">
+            <Radio className="h-3.5 w-3.5 text-primary" />
+            Recent Sync Activity
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {live.recentEvents.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              Share a folder or join a repository under Groups to see live sync activity.
+            </p>
+          ) : (
+            <ul className="space-y-1.5 text-[11px]">
+              {live.recentEvents.slice(0, 6).map((evt, idx) => (
+                <li
+                  key={`${evt.timestamp}-${idx}`}
+                  className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background/40 px-2 py-1"
+                >
+                  <div className="min-w-0 truncate">
+                    <Badge variant="outline" className="mr-1.5">
+                      {evt.kind}
+                    </Badge>
+                    <span className="font-mono">{evt.path || evt.detail}</span>
+                  </div>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                    {evt.bytes > 0 ? formatBytes(evt.bytes) : evt.detail}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

@@ -3,8 +3,13 @@ import type {
   AppSettings,
   DashboardSnapshot,
   DesktopState,
+  JoinRepositoryRequest,
+  JoinRepositoryResponse,
   LiveCoordinatorStatus,
+  LiveMemberView,
   Membership,
+  ShareFolderRequest,
+  ShareFolderResponse,
   SyncGroup,
 } from "./types";
 
@@ -12,43 +17,21 @@ const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 let mockState: DesktopState = {
   paused: false,
+  hostId: "host-preview",
+  localPeerSecret: "",
+  localAdminSecret: "",
   memberships: [
     {
-      id: "alpha",
+      id: "local-admin",
       principal: "cyberpwn",
-      deviceName: "MacBook Pro (Workstation)",
+      deviceName: "This Mac (Operator)",
       role: "admin",
-      peerUrl: "http://127.0.0.1:8101",
-      status: "active",
-    },
-    {
-      id: "beta",
-      principal: "cyberpwn",
-      deviceName: "Linux Seeder",
-      role: "write",
-      peerUrl: "http://127.0.0.1:8102",
-      status: "active",
-    },
-    {
-      id: "finder",
-      principal: "cyberpwn",
-      deviceName: "Finder On-Demand View",
-      role: "read",
       peerUrl: "",
       status: "active",
+      hostId: "host-preview",
     },
   ],
-  groups: [
-    {
-      id: "grp-workspace",
-      name: "Git Workspace",
-      rootPath: "~/development/workspace",
-      mode: "on-demand",
-      backends: ["Local Peer", "MinIO / S3"],
-      minIndependentCopies: 1,
-      enabled: true,
-    },
-  ],
+  groups: [],
   settings: {
     coordinatorUrl: "http://127.0.0.1:8100",
     deviceToken: "",
@@ -57,19 +40,38 @@ let mockState: DesktopState = {
     startMinimizedToTray: true,
     launchAtLogin: false,
     quiescedGitEnabled: false,
+    embeddedCoordinatorEnabled: true,
+    coordinatorPort: 8100,
+    allowLan: true,
+    advertiseUrl: "",
+    s3Endpoint: "",
+    s3Bucket: "",
+    s3AccessKey: "",
+    s3SecretKey: "",
+    s3External: false,
+    gcsBucket: "",
+    gcsEndpoint: "",
+    gcsToken: "",
+    gcsExternal: false,
   },
 };
 
 function mockLive(): LiveCoordinatorStatus {
   return {
     connected: false,
+    embeddedRunning: false,
+    advertiseUrl: "http://127.0.0.1:8100",
+    activeWorkers: [],
     sequence: 0,
     totalFiles: 0,
     protectedFiles: 0,
     pendingProtection: [],
     conflicts: [],
+    activePeers: 0,
+    bytesServed: 0,
+    recentEvents: [],
     projectionAvailable: false,
-    error: "Browser preview mode — connect via Tauri desktop app for live coordinator telemetry.",
+    error: "Browser preview mode — launch via Tauri desktop app for live Rust workers.",
   };
 }
 
@@ -130,4 +132,83 @@ export async function saveSettings(settings: AppSettings): Promise<DashboardSnap
     return { state: structuredClone(mockState), live: mockLive() };
   }
   return invoke<DashboardSnapshot>("save_settings", { settings });
+}
+
+export async function shareFolder(request: ShareFolderRequest): Promise<ShareFolderResponse> {
+  if (!isTauri) {
+    const group: SyncGroup = {
+      id: `grp-${Date.now()}`,
+      name: request.name,
+      rootPath: request.rootPath,
+      mode: request.mode,
+      backends: ["Local Peer"],
+      minIndependentCopies: Math.max(1, request.minIndependentCopies),
+      enabled: true,
+      repoId: request.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+      remoteServer: "",
+      deviceId: "peer-preview",
+      deviceSecret: "",
+      peerSecret: "",
+      role: "admin",
+      finderDomainId: "",
+    };
+    mockState.groups.push(group);
+    return {
+      state: structuredClone(mockState),
+      group,
+      readInviteKey: "mm1:preview-read-key",
+      writeInviteKey: "mm1:preview-write-key",
+    };
+  }
+  return invoke<ShareFolderResponse>("share_folder", { request });
+}
+
+export async function createRepoInvite(repoId: string, role: string): Promise<string> {
+  if (!isTauri) return `mm1:preview-${repoId}-${role}`;
+  return invoke<string>("create_repo_invite", { repoId, role });
+}
+
+export async function joinRepository(
+  request: JoinRepositoryRequest,
+): Promise<JoinRepositoryResponse> {
+  if (!isTauri) {
+    const group: SyncGroup = {
+      id: `grp-join-${Date.now()}`,
+      name: "Joined Preview Repo",
+      rootPath: request.destinationPath,
+      mode: request.mode,
+      backends: ["Remote Peer"],
+      minIndependentCopies: 1,
+      enabled: true,
+      repoId: "joined-preview",
+      remoteServer: "http://127.0.0.1:8100",
+      deviceId: "joined-dev",
+      deviceSecret: "",
+      peerSecret: "",
+      role: "read",
+      finderDomainId: "",
+    };
+    mockState.groups.push(group);
+    return { state: structuredClone(mockState), group, finderNotice: "Browser preview join." };
+  }
+  return invoke<JoinRepositoryResponse>("join_repository", { request });
+}
+
+export async function listLiveMembers(repoId: string): Promise<LiveMemberView[]> {
+  if (!isTauri) return [];
+  return invoke<LiveMemberView[]>("list_live_members", { repoId });
+}
+
+export async function updateLiveMember(
+  repoId: string,
+  deviceId: string,
+  role?: string,
+  revoked?: boolean,
+): Promise<LiveMemberView> {
+  return invoke<LiveMemberView>("update_live_member", { repoId, deviceId, role, revoked });
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("pick_folder");
 }
