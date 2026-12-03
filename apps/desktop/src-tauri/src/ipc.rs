@@ -45,10 +45,7 @@ async fn handle_tray_ipc_action(
     if !authorized(&headers, &app_state.ipc_token) {
         return StatusCode::UNAUTHORIZED;
     }
-    let folder_name = Path::new(&req.path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Mirror".into());
+    let folder_name = extract_folder_name(&req.path);
 
     match req.action.as_str() {
         "create-seed" => {
@@ -151,5 +148,41 @@ async fn handle_tray_ipc_action(
             StatusCode::OK
         }
         _ => StatusCode::BAD_REQUEST,
+    }
+}
+
+pub(crate) fn extract_folder_name(raw_path: &str) -> String {
+    Path::new(raw_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Mirror".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_clean_folder_basenames() {
+        assert_eq!(extract_folder_name("/Users/alice/Projects/Photos"), "Photos");
+        assert_eq!(extract_folder_name("/Users/alice/Projects/Photos/"), "Photos");
+        assert_eq!(extract_folder_name("/"), "Mirror");
+        assert_eq!(extract_folder_name(""), "Mirror");
+    }
+
+    #[test]
+    fn finder_action_payload_serializes_camel_case() {
+        let payload = FinderActionPayload {
+            action: "create-mirror".into(),
+            path: "/tmp/demo".into(),
+            default_name: "demo".into(),
+            group_id: "grp-1".into(),
+            invite_key: "mm1:abc".into(),
+        };
+        let v = serde_json::to_value(&payload).unwrap();
+        assert_eq!(v["defaultName"], "demo");
+        assert_eq!(v["groupId"], "grp-1");
+        assert_eq!(v["inviteKey"], "mm1:abc");
     }
 }
