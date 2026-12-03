@@ -4,7 +4,8 @@ use crate::model::{
     AnnounceRequest, Chunk, ChunkSourcesResponse, CreateInviteRequest, CreateInviteResponse,
     CreateRepoRequest, Digest, Entry, HealthResponse, InviteRecord, JoinRequest, JoinResponse,
     MemberView, Proposal, RepoActivity, RepoAvailability, RepoConfig, RepoHistoryResponse,
-    Snapshot, UpdateMemberRequest, UpdateRepoRequest,
+    ResolveConflictRequest, RestoreRevisionRequest, Snapshot, UpdateMemberRequest,
+    UpdateRepoRequest,
 };
 use anyhow::Result;
 
@@ -202,6 +203,34 @@ impl<'a> RepoClient<'a> {
             _ => self.scoped_route("history"),
         };
         self.client.get_json(&route).await
+    }
+
+    pub async fn restore_revision(&self, path: &str, revision: &str) -> Result<Entry> {
+        self.client
+            .post_json(
+                &self.scoped_route("restore"),
+                &RestoreRevisionRequest {
+                    path: path.to_string(),
+                    revision: revision.to_string(),
+                },
+            )
+            .await
+    }
+
+    pub async fn resolve_conflict(
+        &self,
+        conflict_path: &str,
+        strategy: &str,
+    ) -> Result<Snapshot> {
+        self.client
+            .post_json(
+                &self.scoped_route("conflicts/resolve"),
+                &ResolveConflictRequest {
+                    conflict_path: conflict_path.to_string(),
+                    strategy: strategy.to_string(),
+                },
+            )
+            .await
     }
 
     pub async fn create_invite(&self, req: &CreateInviteRequest) -> Result<CreateInviteResponse> {

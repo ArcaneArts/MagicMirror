@@ -7,8 +7,8 @@ use crate::model::{
     hash_bytes, sign_chunk_grant, valid_path, validate_proposal, AnnounceRequest,
     ChunkSourcesResponse, CreateInviteRequest, CreateRepoRequest, Digest, Entry, HealthResponse,
     InviteRecord, JoinRequest, JoinResponse, MemberView, PeerPlacement, Proposal, RepoActivity,
-    RepoAvailability, RepoConfig, RepoHistoryResponse, RevisionAvailability, UpdateMemberRequest,
-    UpdateRepoRequest,
+    RepoAvailability, RepoConfig, RepoHistoryResponse, ResolveConflictRequest,
+    RestoreRevisionRequest, RevisionAvailability, UpdateMemberRequest, UpdateRepoRequest,
 };
 use anyhow::bail;
 use axum::body::Body;
@@ -104,6 +104,11 @@ pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
         )
         .route("/v1/repos/{repo_id}/activity", get(handle_repo_activity))
         .route("/v1/repos/{repo_id}/history", get(handle_repo_history))
+        .route("/v1/repos/{repo_id}/restore", post(handle_repo_restore))
+        .route(
+            "/v1/repos/{repo_id}/conflicts/resolve",
+            post(handle_repo_resolve_conflict),
+        )
         .route("/v1/repos/{repo_id}/events", get(handle_repo_events))
         .layer(DefaultBodyLimit::max(32 << 20))
         .with_state(coord)
@@ -1364,4 +1369,210 @@ async fn handle_chunk_sources_inner(
         grants,
     })
     .into_response()
+}
+
+async fn handle_repo_restore(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<RestoreRevisionRequest>,
+) -> Response {
+    let Some(caller) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !caller.is_admin() && !caller.can_write() {
+        return text_error(StatusCode::FORBIDDEN, "write or admin permission required");
+    }
+    if !valid_path(&req.path) || !Digest(req.revision.clone()).valid() {
+        return text_error(StatusCode::BAD_REQUEST, "invalid path or revision");
+    }
+
+    let res = coord
+        .mutate_cluster(|cluster| {
+            let Some(repo) = cluster.repos.get_mut(&repo_id) else {
+                bail!("repository not found");
+            };
+            let Some(source) = repo.ledger.history.get(&req.revision).cloned() else {
+                bail!("revision not found in history");
+            };
+            if source.manifest.is_none() {
+                bail!("cannot restore a deleted revision");
+            }
+            let new_rev = hash_bytes(
+                format!("restore:{}:{}:{}", repo_id, req.path, random_id()).as_bytes(),
+            )
+            .0;
+            let restored = Entry {
+                path: req.path.clone(),
+                revision: new_rev.clone(),
+                manifest: source.manifest,
+                origin: caller.id.clone(),
+                cloud: source.cloud,
+                cloud_catalog: source.cloud_catalog,
+                peers: source.peers,
+                conflict: false,
+            };
+            let _ = repo.ledger.projected();
+            repo.ledger
+                .head
+                .entries
+                .insert(req.path.clone(), restored.clone());
+            if restored.protected() {
+                repo.ledger
+                    .projection
+                    .as_mut()
+                    .unwrap()
+                    .entries
+                    .insert(req.path.clone(), restored.clone());
+            }
+            repo.ledger.history.insert(new_rev, restored.clone());
+            repo.ledger.head.sequence += 1;
+            repo.ledger.projection.as_mut().unwrap().sequence = repo.ledger.head.sequence;
+            Ok((restored, repo.ledger.head.sequence))
+        })
+        .await;
+
+    match res {
+        Ok((entry, seq)) => {
+            let size = entry.manifest.as_ref().map(|m| m.size).unwrap_or(0);
+            coord.telemetry.record_event(
+                &repo_id,
+                "restore",
+                &entry.path,
+                &format!("restored by {}", caller.id),
+                size,
+            );
+            coord
+                .telemetry
+                .publish_event(&repo_id, seq, "restore", &entry.path);
+            Json(entry).into_response()
+        }
+        Err(err) => text_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+async fn handle_repo_resolve_conflict(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<ResolveConflictRequest>,
+) -> Response {
+    let Some(caller) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !caller.is_admin() && !caller.can_write() {
+        return text_error(StatusCode::FORBIDDEN, "write or admin permission required");
+    }
+    if !matches!(req.strategy.as_str(), "keep-main" | "keep-conflict") {
+        return text_error(
+            StatusCode::BAD_REQUEST,
+            "strategy must be keep-main or keep-conflict",
+        );
+    }
+    let Some((base_path, _)) = req.conflict_path.split_once(".conflict-") else {
+        return text_error(StatusCode::BAD_REQUEST, "path is not a conflict copy");
+    };
+    let base_path = base_path.to_string();
+    if !valid_path(&base_path) || !valid_path(&req.conflict_path) {
+        return text_error(StatusCode::BAD_REQUEST, "invalid conflict path");
+    }
+
+    let res = coord
+        .mutate_cluster(|cluster| {
+            let Some(repo) = cluster.repos.get_mut(&repo_id) else {
+                bail!("repository not found");
+            };
+            let Some(conflict_entry) = repo.ledger.head.entries.get(&req.conflict_path).cloned()
+            else {
+                bail!("conflict copy not found");
+            };
+            if conflict_entry.manifest.is_none() {
+                bail!("conflict copy already deleted");
+            }
+            let _ = repo.ledger.projected();
+
+            if req.strategy == "keep-conflict" {
+                let promoted_rev = hash_bytes(
+                    format!("resolve-promote:{}:{}:{}", repo_id, base_path, random_id()).as_bytes(),
+                )
+                .0;
+                let promoted = Entry {
+                    path: base_path.clone(),
+                    revision: promoted_rev.clone(),
+                    manifest: conflict_entry.manifest,
+                    origin: caller.id.clone(),
+                    cloud: conflict_entry.cloud,
+                    cloud_catalog: conflict_entry.cloud_catalog,
+                    peers: conflict_entry.peers,
+                    conflict: false,
+                };
+                repo.ledger
+                    .head
+                    .entries
+                    .insert(base_path.clone(), promoted.clone());
+                if promoted.protected() {
+                    repo.ledger
+                        .projection
+                        .as_mut()
+                        .unwrap()
+                        .entries
+                        .insert(base_path.clone(), promoted.clone());
+                }
+                repo.ledger.history.insert(promoted_rev, promoted);
+            }
+
+            let del_rev = hash_bytes(
+                format!(
+                    "resolve-del:{}:{}:{}",
+                    repo_id,
+                    req.conflict_path,
+                    random_id()
+                )
+                .as_bytes(),
+            )
+            .0;
+            let tombstone = Entry {
+                path: req.conflict_path.clone(),
+                revision: del_rev.clone(),
+                manifest: None,
+                origin: caller.id.clone(),
+                cloud: Default::default(),
+                cloud_catalog: None,
+                peers: Default::default(),
+                conflict: false,
+            };
+            repo.ledger
+                .head
+                .entries
+                .insert(req.conflict_path.clone(), tombstone.clone());
+            repo.ledger
+                .projection
+                .as_mut()
+                .unwrap()
+                .entries
+                .insert(req.conflict_path.clone(), tombstone.clone());
+            repo.ledger.history.insert(del_rev, tombstone);
+
+            repo.ledger.head.sequence += 1;
+            repo.ledger.projection.as_mut().unwrap().sequence = repo.ledger.head.sequence;
+            Ok((repo.ledger.head.clone(), repo.ledger.head.sequence))
+        })
+        .await;
+
+    match res {
+        Ok((snapshot, seq)) => {
+            coord.telemetry.record_event(
+                &repo_id,
+                "resolve",
+                &base_path,
+                &format!("conflict resolved ({}) by {}", req.strategy, caller.id),
+                0,
+            );
+            coord
+                .telemetry
+                .publish_event(&repo_id, seq, "resolve", &base_path);
+            Json(snapshot).into_response()
+        }
+        Err(err) => text_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
 }

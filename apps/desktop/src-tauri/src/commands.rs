@@ -11,9 +11,10 @@ use mirror_core::agent::random_id;
 use mirror_core::api::CoordinatorClient;
 use mirror_core::discovery::{scan_lan, LanBeacon};
 use mirror_core::model::{
-    CreateRepoRequest, InviteRecord, InviteToken, JoinRequest, MaterializeReport, MemberView,
-    RepoAvailability, UpdateMemberRequest,
+    CreateRepoRequest, Entry, InviteRecord, InviteToken, JoinRequest, MaterializeReport, MemberView,
+    RepoAvailability, RepoHistoryResponse, Snapshot, UpdateMemberRequest,
 };
+use mirror_core::store::GcReport;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::State;
@@ -64,8 +65,7 @@ pub struct DestroyMaterializeResponse {
 }
 
 fn local_api_client(state: &DesktopState) -> CoordinatorClient {
-    let url = format!("http://127.0.0.1:{}", state.settings.coordinator_port);
-    CoordinatorClient::new(url, &state.local_admin_secret)
+    crate::state::local_coordinator_client(&state.settings, &state.local_admin_secret)
 }
 
 async fn build_dashboard(
@@ -429,6 +429,59 @@ pub async fn get_repo_availability(
 }
 
 #[tauri::command]
+pub async fn get_repo_history(
+    app: State<'_, AppState>,
+    repo_id: String,
+    path_filter: Option<String>,
+) -> Result<RepoHistoryResponse, String> {
+    let state = app.store.lock().map_err(|e| e.to_string())?.state();
+    local_api_client(&state)
+        .repo(&repo_id)
+        .history(path_filter.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn restore_file_revision(
+    app: State<'_, AppState>,
+    repo_id: String,
+    path: String,
+    revision: String,
+) -> Result<Entry, String> {
+    let state = app.store.lock().map_err(|e| e.to_string())?.state();
+    local_api_client(&state)
+        .repo(&repo_id)
+        .restore_revision(&path, &revision)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_conflict(
+    app: State<'_, AppState>,
+    repo_id: String,
+    conflict_path: String,
+    strategy: String,
+) -> Result<Snapshot, String> {
+    let state = app.store.lock().map_err(|e| e.to_string())?.state();
+    local_api_client(&state)
+        .repo(&repo_id)
+        .resolve_conflict(&conflict_path, &strategy)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_chunk_gc(app: State<'_, AppState>) -> Result<GcReport, String> {
+    let state = app.store.lock().map_err(|e| e.to_string())?.state();
+    app.workers
+        .run_chunk_gc(&state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn join_repository(
     app: State<'_, AppState>,
     request: JoinRepositoryRequest,
@@ -447,7 +500,8 @@ pub async fn join_repository(
         }),
         &random_id()[..4]
     );
-    let join_resp = CoordinatorClient::new(&token.server, "")
+    let join_resp = CoordinatorClient::new_pinned(&token.server, "", &token.cert_fingerprint)
+        .map_err(|e| e.to_string())?
         .join(&JoinRequest {
             invite_code: token.invite_code,
             repo_id: token.repo_id.clone(),

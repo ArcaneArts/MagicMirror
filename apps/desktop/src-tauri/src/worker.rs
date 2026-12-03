@@ -1,17 +1,19 @@
 use crate::state::{DesktopState, StateStore, SyncGroup};
 use anyhow::{bail, Result};
 use mirror_core::agent::{materialize_repo_to_dir, random_id, Agent};
-use mirror_core::coordinator::Coordinator;
+use mirror_core::coordinator::{Coordinator, SqliteCoordinatorOptions};
 use mirror_core::discovery::run_beacon;
 use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
 use mirror_core::http_util::{detect_lan_ip, Client, Device};
 use mirror_core::model::{
-    CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, MaterializeReport,
+    CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest, MaterializeReport,
 };
 use mirror_core::s3::{s3_eligible_for_external_placement, S3Store};
 use mirror_core::storage::MultiRetainedStore;
-use mirror_core::store::{LocalStore, RetainedStore};
-use std::collections::HashMap;
+use mirror_core::store::{GcReport, LocalStore, RetainedStore};
+use mirror_core::throttle::BandwidthLimiter;
+use mirror_core::tls::{ensure_self_signed_identity, serve_axum_tls, server_acceptor};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use tokio::sync::{watch, Mutex};
 struct RunningAgent {
     shutdown: watch::Sender<bool>,
     disconnected: Arc<AtomicBool>,
+    limiter: BandwidthLimiter,
 }
 
 struct RunningCoordinator {
@@ -29,6 +32,7 @@ struct RunningCoordinator {
     shutdown: watch::Sender<bool>,
     advertise_url: String,
     port: u16,
+    tls_enabled: bool,
 }
 
 pub struct WorkerManager {
@@ -49,7 +53,9 @@ impl WorkerManager {
     pub async fn ensure_coordinator(&self, state: &DesktopState, advertise_url: String) -> Result<Arc<Coordinator>> {
         let mut guard = self.coord.lock().await;
         if let Some(running) = guard.as_ref() {
-            if running.port == state.settings.coordinator_port {
+            if running.port == state.settings.coordinator_port
+                && running.tls_enabled == state.settings.tls_enabled
+            {
                 return Ok(running.coordinator.clone());
             }
         }
@@ -107,15 +113,26 @@ impl WorkerManager {
             repos: vec![],
         };
 
-        let coord = Coordinator::open_sqlite(
-            self.data_dir.join("coordinator.sqlite"),
-            self.data_dir.join("staging-chunks"),
-            vec![admin_device],
-            state.local_peer_secret.clone(),
+        let tls_identity = if state.settings.tls_enabled {
+            Some(ensure_self_signed_identity(&self.data_dir, &[])?)
+        } else {
+            None
+        };
+        let cert_fingerprint = tls_identity
+            .as_ref()
+            .map(|id| id.fingerprint.clone())
+            .unwrap_or_default();
+
+        let coord = Coordinator::open_sqlite_configured(SqliteCoordinatorOptions {
+            db_path: self.data_dir.join("coordinator.sqlite"),
+            staging_dir: self.data_dir.join("staging-chunks"),
+            devices: vec![admin_device],
+            peer_secret: state.local_peer_secret.clone(),
             cloud,
-            independent,
-            advertise_url.clone(),
-        )?;
+            cloud_external: independent,
+            advertise_url: advertise_url.clone(),
+            cert_fingerprint,
+        })?;
 
         let bind_addr = if state.settings.allow_lan {
             format!("0.0.0.0:{}", state.settings.coordinator_port)
@@ -125,14 +142,23 @@ impl WorkerManager {
         let listener = TcpListener::bind(&bind_addr).await?;
         let (tx, mut rx) = watch::channel(false);
         let router = coord.clone().router();
-        tokio::spawn(async move {
-            let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-                let _ = rx.changed().await;
+        if let Some(identity) = tls_identity {
+            let acceptor = server_acceptor(&identity)?;
+            tokio::spawn(async move {
+                if let Err(err) = serve_axum_tls(listener, router, acceptor, rx).await {
+                    tracing::error!(error = %err, "embedded TLS coordinator stopped");
+                }
             });
-            if let Err(err) = server.await {
-                tracing::error!(error = %err, "embedded coordinator stopped");
-            }
-        });
+        } else {
+            tokio::spawn(async move {
+                let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+                    let _ = rx.changed().await;
+                });
+                if let Err(err) = server.await {
+                    tracing::error!(error = %err, "embedded coordinator stopped");
+                }
+            });
+        }
         if state.settings.allow_lan {
             let beacon_rx = tx.subscribe();
             let host_id = state.host_id.clone();
@@ -143,12 +169,18 @@ impl WorkerManager {
             });
         }
 
-        tracing::info!(bind = %bind_addr, advertise = %advertise_url, "embedded coordinator started");
+        tracing::info!(
+            bind = %bind_addr,
+            advertise = %advertise_url,
+            tls = state.settings.tls_enabled,
+            "embedded coordinator started"
+        );
         *guard = Some(RunningCoordinator {
             coordinator: coord.clone(),
             shutdown: tx,
             advertise_url,
             port: state.settings.coordinator_port,
+            tls_enabled: state.settings.tls_enabled,
         });
         Ok(coord)
     }
@@ -184,16 +216,18 @@ impl WorkerManager {
             }
         }
 
-        // Start missing agents and update disconnected flags on already-running agents.
+        // Start missing agents and update disconnected & bandwidth settings on running agents.
+        let max_bps = state.settings.bandwidth_limit_kbps.saturating_mul(1024);
         for (id, group) in wanted {
-            let existing_flag = self
+            let existing = self
                 .agents
                 .lock()
                 .await
                 .get(&id)
-                .map(|r| r.disconnected.clone());
-            if let Some(flag) = existing_flag {
+                .map(|r| (r.disconnected.clone(), r.limiter.clone()));
+            if let Some((flag, limiter)) = existing {
                 flag.store(group.disconnected, Ordering::Relaxed);
+                limiter.set_rate(max_bps);
                 continue;
             }
             if let Err(err) = self.start_agent_for_group(state, &group).await {
@@ -201,6 +235,40 @@ impl WorkerManager {
             }
         }
         Ok(())
+    }
+
+    pub async fn run_chunk_gc(&self, state: &DesktopState) -> Result<GcReport> {
+        let mut total = GcReport::default();
+        let api = crate::state::local_coordinator_client(&state.settings, &state.local_admin_secret);
+        let mut live_by_repo: HashMap<String, HashSet<Digest>> = HashMap::new();
+        for g in &state.groups {
+            if live_by_repo.contains_key(&g.repo_id) {
+                continue;
+            }
+            let mut digests = HashSet::new();
+            if let Ok(snap) = api.repo(&g.repo_id).snapshot().await {
+                for entry in snap.entries.values() {
+                    if let Some(m) = &entry.manifest {
+                        for ch in &m.chunks {
+                            digests.insert(ch.digest.clone());
+                        }
+                    }
+                }
+            }
+            live_by_repo.insert(g.repo_id.clone(), digests);
+        }
+        let min_age = Duration::from_secs(60);
+        for g in &state.groups {
+            let store = LocalStore::new(self.data_dir.join("agents").join(&g.id).join("chunks"));
+            let live = live_by_repo.get(&g.repo_id).cloned().unwrap_or_default();
+            if let Ok(r) = store.gc(&live, min_age) {
+                total.scanned += r.scanned;
+                total.removed += r.removed;
+                total.bytes_reclaimed += r.bytes_reclaimed;
+                total.kept += r.kept;
+            }
+        }
+        Ok(total)
     }
 
     pub async fn stop_group_agent(&self, group_id: &str) {
@@ -334,12 +402,20 @@ impl WorkerManager {
             &root_path,
             &state_dir,
             peer_secret,
-            Client::new(&server_url, dev_secret),
+            if group.remote_server.is_empty() && state.settings.tls_enabled {
+                crate::state::local_coordinator_client(&state.settings, &dev_secret)
+                    .raw()
+                    .clone()
+            } else {
+                Client::new(&server_url, dev_secret)
+            },
             Duration::from_secs(state.settings.quiet_settle_seconds.max(1) as u64),
             state.settings.quiesced_git_enabled,
         )?;
         agent.set_disconnected(group.disconnected);
+        agent.set_bandwidth_limit(state.settings.bandwidth_limit_kbps.saturating_mul(1024));
         let disconnected_flag = agent.disconnected_flag();
+        let limiter = agent.bandwidth_limiter();
         let peer_router = agent.peer_router();
         let (tx, rx) = watch::channel(false);
         let mut http_rx = rx.clone();
@@ -361,6 +437,7 @@ impl WorkerManager {
             RunningAgent {
                 shutdown: tx,
                 disconnected: disconnected_flag,
+                limiter,
             },
         );
         tracing::info!(group = %group.id, repo = %group.repo_id, "started embedded sync agent");

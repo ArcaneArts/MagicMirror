@@ -211,6 +211,10 @@ impl Agent {
         self.limiter.set_rate(bytes_per_sec);
     }
 
+    pub fn bandwidth_limiter(&self) -> BandwidthLimiter {
+        self.limiter.clone()
+    }
+
     /// Reclaim unreferenced local chunks older than `min_age` while preserving every chunk
     /// referenced by applied files, queued outbox changes, or an in-flight apply intent.
     pub fn gc_unreferenced_chunks(&self, min_age: Duration) -> Result<GcReport> {

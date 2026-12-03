@@ -796,3 +796,64 @@ async fn sim_pinned_tls_invite_and_fingerprint_mismatch_rejected() {
 
     let _ = tx.send(true);
 }
+
+#[tokio::test]
+async fn sim_restore_revision_and_resolve_conflict() {
+    let mut cluster = TestCluster::start("hist", 1, None, false).await;
+    let a = cluster.add_node("alpha", "host-a", "write").await;
+    let b = cluster.add_node("beta", "host-b", "write").await;
+
+    // Create v1, converge, then overwrite with v2.
+    cluster.nodes[a].write_file("notes.txt", b"version-one");
+    cluster.converge_connected(3).await;
+    let v1_rev = cluster
+        .admin_api
+        .repo("hist")
+        .snapshot()
+        .await
+        .unwrap()
+        .entries["notes.txt"]
+        .revision
+        .clone();
+
+    cluster.nodes[a].write_file("notes.txt", b"version-two");
+    cluster.converge_connected(3).await;
+    assert_eq!(cluster.nodes[b].read_file("notes.txt").unwrap(), b"version-two");
+
+    // Restore v1 via API -> both nodes converge back to version-one!
+    cluster
+        .admin_api
+        .repo("hist")
+        .restore_revision("notes.txt", &v1_rev)
+        .await
+        .unwrap();
+    cluster.converge_connected(3).await;
+    assert_eq!(cluster.nodes[a].read_file("notes.txt").unwrap(), b"version-one");
+    assert_eq!(cluster.nodes[b].read_file("notes.txt").unwrap(), b"version-one");
+
+    // Create a real conflict on notes.txt between alpha and beta.
+    cluster.nodes[a].write_file("notes.txt", b"alpha-conflict");
+    cluster.nodes[b].write_file("notes.txt", b"beta-conflict");
+    cluster.converge_connected(4).await;
+
+    let snap = cluster.admin_api.repo("hist").snapshot().await.unwrap();
+    let conflict_path = snap
+        .entries
+        .keys()
+        .find(|k| k.starts_with("notes.txt.conflict-"))
+        .cloned()
+        .expect("expected conflict copy");
+
+    // Resolve using `keep-conflict`: beta's edit becomes notes.txt and conflict copy is deleted.
+    cluster
+        .admin_api
+        .repo("hist")
+        .resolve_conflict(&conflict_path, "keep-conflict")
+        .await
+        .unwrap();
+    cluster.converge_connected(3).await;
+    assert_eq!(cluster.nodes[a].read_file("notes.txt").unwrap(), b"beta-conflict");
+    assert_eq!(cluster.nodes[b].read_file("notes.txt").unwrap(), b"beta-conflict");
+    assert!(cluster.nodes[a].read_file(&conflict_path).is_none());
+    assert!(cluster.nodes[b].read_file(&conflict_path).is_none());
+}

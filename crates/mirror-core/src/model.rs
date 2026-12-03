@@ -435,6 +435,21 @@ pub struct ChunkSourcesResponse {
     pub grants: BTreeMap<Digest, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreRevisionRequest {
+    pub path: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveConflictRequest {
+    pub conflict_path: String,
+    /// `"keep-main"` deletes the conflict copy; `"keep-conflict"` replaces the main path with the conflict copy.
+    pub strategy: String,
+}
+
 /// Sign a short-lived HMAC-SHA256 grant authorizing direct peer download of `digest`.
 pub fn sign_chunk_grant(peer_secret: &str, digest: &Digest, expires_at: i64) -> String {
     use hmac::{Hmac, Mac};

@@ -93,6 +93,10 @@ pub struct AppSettings {
     pub gcs_token: String,
     #[serde(default)]
     pub gcs_external: bool,
+    #[serde(default)]
+    pub bandwidth_limit_kbps: u64,
+    #[serde(default)]
+    pub tls_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -125,6 +129,8 @@ impl Default for AppSettings {
             gcs_endpoint: String::new(),
             gcs_token: String::new(),
             gcs_external: false,
+            bandwidth_limit_kbps: 0,
+            tls_enabled: false,
         }
     }
 }
@@ -252,13 +258,18 @@ impl StateStore {
                 .trim_end_matches('/')
                 .to_string();
         }
+        let scheme = if self.state.settings.tls_enabled {
+            "https"
+        } else {
+            "http"
+        };
         let port = self.state.settings.coordinator_port;
         if self.state.settings.allow_lan {
             if let Some(ip) = detect_lan_ip() {
-                return format!("http://{}:{}", ip, port);
+                return format!("{}://{}:{}", scheme, ip, port);
             }
         }
-        format!("http://127.0.0.1:{}", port)
+        format!("{}://127.0.0.1:{}", scheme, port)
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Result<DesktopState> {
@@ -447,6 +458,18 @@ pub fn write_tray_bridge(ipc_url: &str, ipc_token: &str, state: &DesktopState) {
     }
 }
 
+pub fn local_coordinator_client(settings: &AppSettings, token: &str) -> CoordinatorClient {
+    if settings.tls_enabled {
+        let url = format!("https://127.0.0.1:{}", settings.coordinator_port);
+        if let Ok(id) = mirror_core::tls::ensure_self_signed_identity(&StateStore::default_dir(), &[]) {
+            if let Ok(client) = CoordinatorClient::new_pinned(&url, token, &id.fingerprint) {
+                return client;
+            }
+        }
+    }
+    CoordinatorClient::new(format!("http://127.0.0.1:{}", settings.coordinator_port), token)
+}
+
 pub async fn fetch_live_status(
     settings: &AppSettings,
     fallback_token: &str,
@@ -471,22 +494,21 @@ pub async fn fetch_live_status(
             ..Default::default()
         };
     };
-    let coord_url = if embedded_running && settings.device_token.len() < 32 {
-        format!("http://127.0.0.1:{}", settings.coordinator_port)
+    let api = if embedded_running && settings.device_token.len() < 32 {
+        local_coordinator_client(settings, token)
     } else {
-        settings.coordinator_url.clone()
+        let coord_url = settings.coordinator_url.clone();
+        if !valid_endpoint_url(&coord_url) {
+            return LiveCoordinatorStatus {
+                embedded_running,
+                advertise_url,
+                active_workers,
+                error: Some("Coordinator URL must be a valid HTTP or HTTPS endpoint.".into()),
+                ..Default::default()
+            };
+        }
+        CoordinatorClient::new(&coord_url, token)
     };
-    if !valid_endpoint_url(&coord_url) {
-        return LiveCoordinatorStatus {
-            embedded_running,
-            advertise_url,
-            active_workers,
-            error: Some("Coordinator URL must be a valid HTTP or HTTPS endpoint.".into()),
-            ..Default::default()
-        };
-    }
-
-    let api = CoordinatorClient::new(&coord_url, token);
     let mut repo_ids: Vec<String> = groups
         .iter()
         .filter(|g| g.remote_server.is_empty() && !g.repo_id.is_empty())
