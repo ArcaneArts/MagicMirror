@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { CreateMirrorModal } from "@/components/CreateMirrorModal";
 import { DestroyMirrorModal } from "@/components/DestroyMirrorModal";
+import { ExtensionSetupBanner } from "@/components/ExtensionSetupBanner";
 import { GroupsPanel } from "@/components/GroupsPanel";
 import { MembershipsPanel } from "@/components/MembershipsPanel";
 import { OverviewPanel } from "@/components/OverviewPanel";
@@ -20,17 +21,27 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getDashboard,
+  getExtensionHealth,
+  openExtensionSettings,
   removeMembership,
   saveSettings,
+  setupMacosExtensions,
   togglePaused,
   upsertMembership,
 } from "@/lib/tauri";
-import type { DashboardSnapshot, FinderActionPayload, SyncGroup } from "@/lib/types";
+import type {
+  DashboardSnapshot,
+  ExtensionHealth,
+  FinderActionPayload,
+  SyncGroup,
+} from "@/lib/types";
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [extensions, setExtensions] = useState<ExtensionHealth | null>(null);
+  const [extensionBusy, setExtensionBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState("mirrors");
   const [banner, setBanner] = useState<string | null>(null);
@@ -42,11 +53,38 @@ export default function App() {
   });
   const [destroyTarget, setDestroyTarget] = useState<SyncGroup | null>(null);
 
+  const refreshExtensions = useCallback(async () => {
+    try {
+      const next = await getExtensionHealth();
+      setExtensions(next);
+    } catch {
+      // Non-macOS or unavailable
+    }
+  }, []);
+
+  const handleSetupExtensions = useCallback(async () => {
+    setExtensionBusy(true);
+    try {
+      const next = await setupMacosExtensions();
+      setExtensions(next);
+      if (next.appInstalled && next.finderSyncEnabled && next.fileProviderEnabled) {
+        setBanner("Finder extensions enabled.");
+      }
+    } finally {
+      setExtensionBusy(false);
+    }
+  }, []);
+
+  const handleOpenExtensionSettings = useCallback(async () => {
+    await openExtensionSettings();
+  }, []);
+
   const refresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      const next = await getDashboard();
+      const [next, ext] = await Promise.all([getDashboard(), getExtensionHealth()]);
       setSnapshot(next);
+      setExtensions(ext);
     } finally {
       setRefreshing(false);
     }
@@ -57,8 +95,15 @@ export default function App() {
     const timer = window.setInterval(() => {
       void refresh();
     }, 5000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    const onFocus = () => {
+      void refreshExtensions();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refresh, refreshExtensions]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -141,6 +186,14 @@ export default function App() {
       </header>
 
       <main className="flex-1 p-3.5">
+        <ExtensionSetupBanner
+          health={extensions}
+          busy={extensionBusy}
+          onEnable={handleSetupExtensions}
+          onOpenSettings={handleOpenExtensionSettings}
+          onRecheck={refreshExtensions}
+        />
+
         {banner && (
           <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] text-emerald-300">
             <span>{banner}</span>
@@ -210,10 +263,14 @@ export default function App() {
             <SettingsPanel
               settings={state.settings}
               advertiseUrl={live.advertiseUrl}
+              extensions={extensions}
+              extensionBusy={extensionBusy}
               onSave={async (nextSettings) => {
                 const refreshed = await saveSettings(nextSettings);
                 setSnapshot(refreshed);
               }}
+              onSetupExtensions={handleSetupExtensions}
+              onOpenExtensionSettings={handleOpenExtensionSettings}
             />
           </TabsContent>
         </Tabs>

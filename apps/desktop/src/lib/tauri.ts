@@ -4,6 +4,7 @@ import type {
   DashboardSnapshot,
   DesktopState,
   DestroyMaterializeResponse,
+  ExtensionHealth,
   JoinRepositoryRequest,
   JoinRepositoryResponse,
   LanBeacon,
@@ -257,4 +258,35 @@ export async function pickFolder(): Promise<string | null> {
 export async function discoverLanPeers(): Promise<LanBeacon[]> {
   if (!isTauri) return [];
   return invoke<LanBeacon[]>("discover_lan_peers");
+}
+
+function mockExtensionHealth(): ExtensionHealth {
+  return {
+    supported: false,
+    appInstalled: false,
+    appPath: "",
+    unifiedBundle: false,
+    finderSyncRegistered: false,
+    finderSyncEnabled: false,
+    fileProviderRegistered: false,
+    fileProviderEnabled: false,
+    appGroupDir: "",
+    needsUserApproval: false,
+    issues: [],
+  };
+}
+
+export async function getExtensionHealth(): Promise<ExtensionHealth> {
+  if (!isTauri) return mockExtensionHealth();
+  return invoke<ExtensionHealth>("get_extension_health");
+}
+
+export async function setupMacosExtensions(): Promise<ExtensionHealth> {
+  if (!isTauri) return mockExtensionHealth();
+  return invoke<ExtensionHealth>("setup_macos_extensions");
+}
+
+export async function openExtensionSettings(): Promise<void> {
+  if (!isTauri) return;
+  return invoke<void>("open_extension_settings");
 }

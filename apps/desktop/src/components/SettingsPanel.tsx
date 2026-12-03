@@ -1,20 +1,33 @@
 import { useEffect, useState } from "react";
-import { Cloud, RefreshCw, Save, Sliders } from "lucide-react";
+import { Check, Cloud, ExternalLink, FolderCheck, RefreshCw, Save, Sliders } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
-import type { AppSettings } from "@/lib/types";
+import type { AppSettings, ExtensionHealth } from "@/lib/types";
 
 interface SettingsPanelProps {
   settings: AppSettings;
   advertiseUrl: string;
+  extensions: ExtensionHealth | null;
+  extensionBusy: boolean;
   onSave: (settings: AppSettings) => Promise<void>;
+  onSetupExtensions: () => Promise<void>;
+  onOpenExtensionSettings: () => Promise<void>;
 }
 
-export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelProps) {
+export function SettingsPanel({
+  settings,
+  advertiseUrl,
+  extensions,
+  extensionBusy,
+  onSave,
+  onSetupExtensions,
+  onOpenExtensionSettings,
+}: SettingsPanelProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -122,6 +135,60 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
           </div>
         </CardContent>
       </Card>
+
+      {extensions?.supported && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <FolderCheck className="h-3.5 w-3.5 text-primary" />
+                Finder Integration
+              </span>
+              <div className="flex items-center gap-1">
+                <Badge variant={extensions.finderSyncEnabled ? "success" : "warning"}>
+                  {extensions.finderSyncEnabled && <Check className="h-2.5 w-2.5" />}
+                  Menu
+                </Badge>
+                <Badge variant={extensions.fileProviderEnabled ? "success" : "warning"}>
+                  {extensions.fileProviderEnabled && <Check className="h-2.5 w-2.5" />}
+                  Cloud
+                </Badge>
+              </div>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {extensions.appPath && (
+              <p className="truncate font-mono text-[10px] text-muted-foreground" title={extensions.appPath}>
+                {extensions.appPath}
+              </p>
+            )}
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={extensionBusy}
+                onClick={() => void onSetupExtensions()}
+                className="flex-1"
+              >
+                <RefreshCw className={`h-3 w-3 ${extensionBusy ? "animate-spin" : ""}`} />
+                Re-register
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={extensionBusy}
+                onClick={() => void onOpenExtensionSettings()}
+                className="flex-1"
+              >
+                <ExternalLink className="h-3 w-3" />
+                System Settings
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

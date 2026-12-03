@@ -162,3 +162,17 @@ export interface LanBeacon {
   repos: string[];
   timestamp: number;
 }
+
+export interface ExtensionHealth {
+  supported: boolean;
+  appInstalled: boolean;
+  appPath: string;
+  unifiedBundle: boolean;
+  finderSyncRegistered: boolean;
+  finderSyncEnabled: boolean;
+  fileProviderRegistered: boolean;
+  fileProviderEnabled: boolean;
+  appGroupDir: string;
+  needsUserApproval: boolean;
+  issues: string[];
+}
