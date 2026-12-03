@@ -1002,3 +1002,125 @@ async fn test_gcs_store_and_multi_retained_store_failover() {
     assert_eq!(multi.read(&digest, &ver).await.unwrap(), payload);
     assert!(multi.verify(&digest, &ver).await.is_err());
 }
+
+#[tokio::test]
+async fn test_disconnected_local_indexing_reconnect_and_materialize_all() {
+    use crate::agent::materialize_repo_to_dir;
+    use crate::http_util::Device;
+    use crate::model::{CreateRepoRequest, RepoAvailability};
+
+    let tmp = TempDir::new().unwrap();
+    let admin_secret = "m".repeat(32);
+    let peer_secret = "n".repeat(32);
+
+    let alpha_root = tmp.path().join("alpha");
+    fs::create_dir_all(&alpha_root).unwrap();
+
+    let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = peer_listener.local_addr().unwrap();
+
+    let coord = Coordinator::open_sqlite(
+        tmp.path().join("coord.sqlite"),
+        tmp.path().join("staging"),
+        vec![Device {
+            id: "alpha".into(),
+            secret: admin_secret.clone(),
+            peer: format!("http://{}", peer_addr),
+            write: true,
+            principal: "owner".into(),
+            device_name: "Mac A".into(),
+            host_id: "host-a".into(),
+            role: "admin".into(),
+            revoked: false,
+            repos: vec![],
+        }],
+        peer_secret.clone(),
+        None,
+        false,
+        "http://127.0.0.1:0".into(),
+    )
+    .unwrap();
+    coord
+        .ensure_repo(CreateRepoRequest {
+            id: "demo".into(),
+            name: "Demo".into(),
+            min_independent_copies: 1,
+        })
+        .await
+        .unwrap();
+
+    let coord_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coord_url = format!("http://{}", coord_listener.local_addr().unwrap());
+    let router = coord.clone().router();
+    tokio::spawn(async move {
+        let _ = axum::serve(coord_listener, router).await;
+    });
+
+    let client = Client::new(&coord_url, &admin_secret);
+    let mut agent = Agent::open_for_repo(
+        "demo",
+        &alpha_root,
+        tmp.path().join("alpha-state"),
+        peer_secret.clone(),
+        client.clone(),
+        Duration::from_millis(10),
+        false,
+    )
+    .unwrap();
+    let peer_router = agent.peer_router();
+    tokio::spawn(async move {
+        let _ = axum::serve(peer_listener, peer_router).await;
+    });
+
+    // Disconnect BEFORE writing file: local indexer captures into outbox, zero network calls!
+    agent.set_disconnected(true);
+    fs::write(alpha_root.join("offline.txt"), b"indexed while disconnected").unwrap();
+    let _ = agent.index_local_only().unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let queued = agent.index_local_only().unwrap();
+    assert_eq!(queued, 1);
+
+    // Coordinator must NOT have seen offline.txt yet, and peer chunk endpoint returns 503.
+    let snap: Snapshot = client.get_json("/v1/repos/demo/snapshot").await.unwrap();
+    assert!(snap.entries.is_empty());
+    let d = hash_bytes(b"indexed while disconnected");
+    let peer_resp = reqwest::Client::new()
+        .get(format!("http://{}/v1/chunks/{}", peer_addr, d))
+        .header("Authorization", format!("Bearer {}", peer_secret))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(peer_resp.status().as_u16(), 503);
+
+    // Reconnect: sync_once immediately publishes the pre-indexed outbox!
+    agent.set_disconnected(false);
+    agent.sync_once().await.unwrap();
+    let snap: Snapshot = client.get_json("/v1/repos/demo/snapshot").await.unwrap();
+    assert!(snap.entries.contains_key("offline.txt"));
+
+    // Availability endpoint reports alpha holds the revision.
+    let avail: RepoAvailability = client
+        .get_json("/v1/repos/demo/availability")
+        .await
+        .unwrap();
+    assert_eq!(avail.items.len(), 1);
+    assert_eq!(avail.items[0].peers, vec!["alpha"]);
+
+    // Materialize all files to a fresh folder (used by Destroy -> Materialize & Remove Connection).
+    let dest = tmp.path().join("materialized");
+    let report = materialize_repo_to_dir(
+        "demo",
+        &client,
+        &LocalStore::new(tmp.path().join("mat-chunks")),
+        &tmp.path().join("mat-stage"),
+        &dest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.downloaded, 1);
+    assert!(report.unavailable.is_empty());
+    assert_eq!(
+        fs::read(dest.join("offline.txt")).unwrap(),
+        b"indexed while disconnected"
+    );
+}

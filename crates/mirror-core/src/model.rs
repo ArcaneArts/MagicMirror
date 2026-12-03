@@ -361,6 +361,32 @@ pub struct RepoActivity {
     pub recent: Vec<ActivityEvent>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionAvailability {
+    pub revision: String,
+    pub path: String,
+    pub size: i64,
+    pub cloud: bool,
+    pub peers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoAvailability {
+    pub repo_id: String,
+    pub sequence: u64,
+    pub items: Vec<RevisionAvailability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterializeReport {
+    pub downloaded: usize,
+    pub already_present: usize,
+    pub unavailable: Vec<String>,
+}
+
 pub fn valid_repo_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48

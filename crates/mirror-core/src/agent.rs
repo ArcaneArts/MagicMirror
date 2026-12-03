@@ -6,8 +6,8 @@ use crate::apply::{
 use crate::coordinator::{Receipt, DEFAULT_REPO_ID};
 use crate::http_util::{authorized, valid_endpoint_url, Client};
 use crate::model::{
-    valid_path, valid_repo_id, AnnounceRequest, Change, Digest, Entry, Manifest, Proposal,
-    Snapshot,
+    valid_path, valid_repo_id, AnnounceRequest, Change, Digest, Entry, Manifest, MaterializeReport,
+    Proposal, Snapshot,
 };
 use crate::store::{create_staging_file, sync_directory, LocalStore};
 use anyhow::{bail, Result};
@@ -27,6 +27,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
@@ -84,6 +85,7 @@ pub struct Agent {
     pub store: LocalStore,
     pub quiet: Duration,
     pub quiesced: bool,
+    disconnected: Arc<AtomicBool>,
     root_dir: File,
     root_stat: libc::stat,
     db: std::sync::Mutex<Connection>,
@@ -96,6 +98,7 @@ pub struct Agent {
 pub struct PeerServerState {
     pub peer_secret: String,
     pub store: LocalStore,
+    pub disconnected: Arc<AtomicBool>,
 }
 
 impl Agent {
@@ -175,6 +178,7 @@ impl Agent {
             store,
             quiet,
             quiesced,
+            disconnected: Arc::new(AtomicBool::new(false)),
             root_dir,
             root_stat,
             db: std::sync::Mutex::new(db),
@@ -184,6 +188,18 @@ impl Agent {
         };
         agent.load()?;
         Ok(agent)
+    }
+
+    pub fn disconnected_flag(&self) -> Arc<AtomicBool> {
+        self.disconnected.clone()
+    }
+
+    pub fn set_disconnected(&self, value: bool) {
+        self.disconnected.store(value, Ordering::Relaxed);
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Relaxed)
     }
 
     fn route(&self, suffix: &str) -> String {
@@ -236,10 +252,49 @@ impl Agent {
         let state = Arc::new(PeerServerState {
             peer_secret: self.peer_secret.clone(),
             store: self.store.clone(),
+            disconnected: self.disconnected.clone(),
         });
         Router::new()
             .route("/v1/chunks/{digest}", get(handle_peer_chunk))
             .with_state(state)
+    }
+
+    /// Scan and index settled local changes into CAS and SQLite outbox without any network I/O.
+    pub fn index_local_only(&mut self) -> Result<usize> {
+        let current_root = stat_path(&self.root_path);
+        match current_root {
+            Ok(st) if same_inode(&st, &self.root_stat) => {}
+            _ => bail!("sync root is missing or was replaced; no changes indexed"),
+        }
+        let fresh = self.scan(Instant::now())?;
+        if fresh.is_empty() {
+            return Ok(self
+                .journal
+                .outbox
+                .as_ref()
+                .map(|p| p.changes.len())
+                .unwrap_or(0));
+        }
+        let mut merged: BTreeMap<String, Change> = BTreeMap::new();
+        if let Some(existing) = &self.journal.outbox {
+            for ch in &existing.changes {
+                merged.insert(ch.path.clone(), ch.clone());
+            }
+        }
+        for mut ch in fresh {
+            if let Some(prev) = merged.get(&ch.path) {
+                ch.base = prev.base.clone();
+            }
+            merged.insert(ch.path.clone(), ch);
+        }
+        let changes: Vec<Change> = merged.into_values().collect();
+        let count = changes.len();
+        self.journal.outbox = Some(Proposal {
+            id: random_id(),
+            changes,
+        });
+        self.checkpoint()?;
+        Ok(count)
     }
 
     pub async fn run(&mut self, mut shutdown: tokio::sync::watch::Receiver<bool>, interval: Duration) -> Result<()> {
@@ -252,6 +307,15 @@ impl Agent {
                     }
                 }
                 _ = ticker.tick() => {
+                    if self.is_disconnected() {
+                        if let Err(err) = self.index_local_only() {
+                            if err.downcast_ref::<PersistenceError>().is_some() {
+                                return Err(err);
+                            }
+                            tracing::warn!(error = %err, "disconnected local index pass pending");
+                        }
+                        continue;
+                    }
                     if let Err(err) = self.sync_once().await {
                         if err.downcast_ref::<PersistenceError>().is_some() {
                             return Err(err);
@@ -736,6 +800,9 @@ async fn handle_peer_chunk(
     headers: HeaderMap,
     AxumPath(digest): AxumPath<String>,
 ) -> Response {
+    if state.disconnected.load(Ordering::Relaxed) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "mirror is disconnected").into_response();
+    }
     if !authorized(&headers, &state.peer_secret) {
         return (StatusCode::UNAUTHORIZED, "peer authentication required").into_response();
     }
@@ -747,6 +814,62 @@ async fn handle_peer_chunk(
             .unwrap(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// Download all available files from a repository into `dest_dir` without failing on single-file outages.
+pub async fn materialize_repo_to_dir(
+    repo_id: &str,
+    server: &Client,
+    store: &LocalStore,
+    staging: &Path,
+    dest_dir: &Path,
+) -> Result<MaterializeReport> {
+    fs::create_dir_all(dest_dir)?;
+    fs::create_dir_all(staging)?;
+    let snap_route = if repo_id == DEFAULT_REPO_ID {
+        "/v1/snapshot".to_string()
+    } else {
+        format!("/v1/repos/{}/snapshot", repo_id)
+    };
+    let snapshot: Snapshot = server.get_json(&snap_route).await?;
+    let mut report = MaterializeReport::default();
+
+    for (rel_path, entry) in &snapshot.entries {
+        let Some(manifest) = &entry.manifest else {
+            continue;
+        };
+        if !valid_path(rel_path) {
+            continue;
+        }
+        let target = dest_dir.join(rel_path);
+        if target.is_file() {
+            if let Ok(existing) = fs::read(&target) {
+                if existing.len() as i64 == manifest.size
+                    && crate::model::hash_bytes(&existing) == manifest.digest
+                {
+                    report.already_present += 1;
+                    continue;
+                }
+            }
+        }
+        match materialize_for_repo(repo_id, server, store, staging, entry).await {
+            Ok(temp_file) => {
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if fs::copy(temp_file.path(), &target).is_ok() {
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(manifest.mode));
+                    report.downloaded += 1;
+                } else {
+                    report.unavailable.push(rel_path.clone());
+                }
+            }
+            Err(_) => {
+                report.unavailable.push(rel_path.clone());
+            }
+        }
+    }
+    Ok(report)
 }
 
 pub async fn materialize(

@@ -6,7 +6,8 @@ use crate::model::{
     hash_bytes, valid_path, valid_repo_id, validate_proposal, ActivityEvent, AnnounceRequest,
     Change, Chunk, CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest, Entry,
     InviteRecord, InviteToken, JoinRequest, JoinResponse, MemberView, ObjectVersion,
-    PeerPlacement, Proposal, RepoActivity, RepoConfig, Snapshot, UpdateMemberRequest,
+    PeerPlacement, Proposal, RepoActivity, RepoAvailability, RepoConfig, RevisionAvailability,
+    Snapshot, UpdateMemberRequest,
 };
 use crate::store::{LocalStore, RetainedStore};
 use anyhow::{bail, Result};
@@ -498,6 +499,14 @@ impl Coordinator {
                 get(handle_repo_protection_match),
             )
             .route("/v1/repos/{repo_id}/announce", post(handle_repo_announce))
+            .route(
+                "/v1/repos/{repo_id}/unannounce",
+                post(handle_repo_unannounce),
+            )
+            .route(
+                "/v1/repos/{repo_id}/availability",
+                get(handle_repo_availability),
+            )
             .route("/v1/repos/{repo_id}/invites", post(handle_repo_invite))
             .route("/v1/repos/{repo_id}/members", get(handle_repo_members))
             .route(
@@ -618,6 +627,13 @@ impl Coordinator {
         if !entry.origin.is_empty() && !peer_ids.contains(&entry.origin) {
             peer_ids.insert(0, entry.origin.clone());
         }
+        // Rank recently-seen online peers first so chunk reads pick the fastest live sources.
+        let now = Utc::now().timestamp();
+        peer_ids.sort_by_key(|pid| {
+            let seen = self.telemetry.last_seen_of(pid);
+            let online = if now - seen <= 60 { 0u8 } else { 1u8 };
+            (online, std::cmp::Reverse(seen))
+        });
         let has_cloud = self.cloud.is_some()
             && entry
                 .cloud
@@ -1693,6 +1709,84 @@ async fn handle_repo_announce(
         })
         .await;
     Json(serde_json::json!({ "verified": count })).into_response()
+}
+
+async fn handle_repo_unannounce(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<AnnounceRequest>,
+) -> Response {
+    let Some(device) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    let dev_id = device.id.clone();
+    let _ = coord
+        .mutate_cluster(|cluster| {
+            if let Some(repo) = cluster.repos.get_mut(&repo_id) {
+                for rev in &req.revisions {
+                    if let Some(entry) = repo.ledger.history.get_mut(rev) {
+                        entry.peers.remove(&dev_id);
+                        if let Some(head) = repo.ledger.head.entries.get_mut(&entry.path) {
+                            if head.revision == *rev {
+                                head.peers.remove(&dev_id);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn handle_repo_availability(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+) -> Response {
+    if coord.authenticate(&headers, Some(&repo_id)).await.is_none() {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    }
+    let cluster = match coord.read_cluster().await {
+        Ok(c) => c,
+        Err(_) => return text_error(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable"),
+    };
+    let Some(repo) = cluster.repos.get(&repo_id) else {
+        return text_error(StatusCode::NOT_FOUND, "repository not found");
+    };
+    let mut items = Vec::new();
+    for entry in repo.ledger.head.entries.values() {
+        let Some(manifest) = &entry.manifest else {
+            continue;
+        };
+        let peers: Vec<String> = entry
+            .peers
+            .keys()
+            .filter(|pid| {
+                cluster
+                    .devices
+                    .get(*pid)
+                    .map(|d| !d.revoked && !d.peer.is_empty())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        items.push(RevisionAvailability {
+            revision: entry.revision.clone(),
+            path: entry.path.clone(),
+            size: manifest.size,
+            cloud: coord.cloud_external && entry.protected(),
+            peers,
+        });
+    }
+    Json(RepoAvailability {
+        repo_id,
+        sequence: repo.ledger.head.sequence,
+        items,
+    })
+    .into_response()
 }
 
 async fn handle_repo_members(
