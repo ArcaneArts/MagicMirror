@@ -17,6 +17,7 @@ import { GroupsPanel } from "@/components/GroupsPanel";
 import { MembershipsPanel } from "@/components/MembershipsPanel";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { SettingsPanel } from "@/components/SettingsPanel";
+import { NoticeBanner } from "@/components/common";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -195,16 +196,12 @@ export default function App() {
         />
 
         {banner && (
-          <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] text-emerald-300">
-            <span>{banner}</span>
-            <button
-              type="button"
-              className="text-[10px] opacity-70 hover:opacity-100 cursor-pointer"
-              onClick={() => setBanner(null)}
-            >
-              Dismiss
-            </button>
-          </div>
+          <NoticeBanner
+            tone="success"
+            message={banner}
+            onDismiss={() => setBanner(null)}
+            className="mb-3"
+          />
         )}
 
         <Tabs value={tab} onValueChange={setTab} className="w-full">

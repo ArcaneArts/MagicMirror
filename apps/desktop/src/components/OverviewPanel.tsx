@@ -10,23 +10,17 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
+import { EmptyState, ListRow, NoticeBanner, SectionCard, StatTile } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { formatBytes } from "@/lib/format";
 import { discoverLanPeers } from "@/lib/tauri";
 import type { DesktopState, LanBeacon, LiveCoordinatorStatus } from "@/lib/types";
 
 interface OverviewPanelProps {
   state: DesktopState;
   live: LiveCoordinatorStatus;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function OverviewPanel({ state, live }: OverviewPanelProps) {
@@ -39,202 +33,155 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-3 gap-2">
-        <Card>
-          <CardContent className="p-3">
-            <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Mirrors</span>
-              <FolderSync className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {connectedMirrors}/{state.groups.length}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-3">
-            <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Peers</span>
-              <Users className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">{live.activePeers}</div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-3">
-            <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Served</span>
-              <Activity className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1 text-lg font-semibold tabular-nums">
-              {formatBytes(live.bytesServed)}
-            </div>
-          </CardContent>
-        </Card>
+        <StatTile
+          label="Mirrors"
+          value={`${connectedMirrors}/${state.groups.length}`}
+          icon={<FolderSync className="h-3.5 w-3.5 text-primary" />}
+        />
+        <StatTile
+          label="Peers"
+          value={live.activePeers}
+          icon={<Users className="h-3.5 w-3.5 text-primary" />}
+        />
+        <StatTile
+          label="Served"
+          value={formatBytes(live.bytesServed)}
+          icon={<Activity className="h-3.5 w-3.5 text-primary" />}
+        />
       </div>
 
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              Protection
-            </CardTitle>
-            <Badge variant={state.paused ? "warning" : live.connected ? "success" : "secondary"}>
-              {state.paused ? "Paused" : live.connected ? `${protectionPct}%` : "Idle"}
-            </Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          <Progress value={live.connected ? protectionPct : 0} />
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>
-              {live.protectedFiles}/{live.totalFiles} replicated
-            </span>
-            <span className="font-mono text-[10px]">{live.advertiseUrl || "—"}</span>
-          </div>
-          {live.error && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 p-2 text-[11px] text-amber-200">
-              <CloudOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="leading-snug">{live.error}</span>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <SectionCard
+        title="Protection"
+        icon={<ShieldCheck className="h-3.5 w-3.5 text-primary" />}
+        actions={
+          <Badge variant={state.paused ? "warning" : live.connected ? "success" : "secondary"}>
+            {state.paused ? "Paused" : live.connected ? `${protectionPct}%` : "Idle"}
+          </Badge>
+        }
+        contentClassName="space-y-2"
+      >
+        <Progress value={live.connected ? protectionPct : 0} />
+        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>
+            {live.protectedFiles}/{live.totalFiles} replicated
+          </span>
+          <span className="font-mono text-[10px]">{live.advertiseUrl || "—"}</span>
+        </div>
+        {live.error && (
+          <NoticeBanner
+            tone="warning"
+            message={live.error}
+            icon={<CloudOff className="h-3.5 w-3.5" />}
+          />
+        )}
+      </SectionCard>
 
       <div className="grid grid-cols-2 gap-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center justify-between">
-              <span>Pending</span>
-              <Badge variant={live.pendingProtection.length > 0 ? "warning" : "secondary"}>
-                {live.pendingProtection.length}
-              </Badge>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {live.pendingProtection.length === 0 ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                None
-              </div>
-            ) : (
-              <ul className="space-y-1 text-[11px] font-mono text-amber-300">
-                {live.pendingProtection.slice(0, 5).map((item) => (
-                  <li key={item} className="truncate">
-                    {item}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
+        <SectionCard
+          title="Pending"
+          actions={
+            <Badge variant={live.pendingProtection.length > 0 ? "warning" : "secondary"}>
+              {live.pendingProtection.length}
+            </Badge>
+          }
+        >
+          {live.pendingProtection.length === 0 ? (
+            <EmptyState
+              message="None"
+              icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+            />
+          ) : (
+            <ul className="space-y-1 text-[11px] font-mono text-amber-300">
+              {live.pendingProtection.slice(0, 5).map((item) => (
+                <li key={item} className="truncate">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center justify-between">
-              <span>Conflicts</span>
-              <Badge variant={live.conflicts.length > 0 ? "destructive" : "secondary"}>
-                {live.conflicts.length}
-              </Badge>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {live.conflicts.length === 0 ? (
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                None
-              </div>
-            ) : (
-              <ul className="space-y-1 text-[11px] font-mono text-red-400">
-                {live.conflicts.slice(0, 5).map((item) => (
-                  <li key={item} className="flex items-center gap-1 truncate">
-                    <AlertTriangle className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{item}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
+        <SectionCard
+          title="Conflicts"
+          actions={
+            <Badge variant={live.conflicts.length > 0 ? "destructive" : "secondary"}>
+              {live.conflicts.length}
+            </Badge>
+          }
+        >
+          {live.conflicts.length === 0 ? (
+            <EmptyState
+              message="None"
+              icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+            />
+          ) : (
+            <ul className="space-y-1 text-[11px] font-mono text-red-400">
+              {live.conflicts.slice(0, 5).map((item) => (
+                <li key={item} className="flex items-center gap-1 truncate">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{item}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
       </div>
 
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="flex items-center gap-1.5">
-              <Radar className="h-3.5 w-3.5 text-primary" />
-              LAN Peers
-            </CardTitle>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={scanning}
-              onClick={async () => {
-                setScanning(true);
-                try {
-                  setLanPeers(await discoverLanPeers());
-                } finally {
-                  setScanning(false);
-                }
-              }}
-            >
-              {scanning ? "Scanning…" : "Scan"}
-            </Button>
-          </div>
-        </CardHeader>
-        {lanPeers.length > 0 && (
-          <CardContent>
-            <ul className="space-y-1.5 text-[11px]">
-              {lanPeers.map((peer) => (
-                <li
-                  key={peer.coordinatorUrl}
-                  className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background/40 px-2 py-1.5"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">{peer.hostname}</div>
-                    <div className="truncate font-mono text-[10px] text-muted-foreground">
-                      {peer.coordinatorUrl}
-                    </div>
-                  </div>
-                  <Badge variant="outline">{peer.repos.length}</Badge>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        )}
-      </Card>
+      <SectionCard
+        title="LAN Peers"
+        icon={<Radar className="h-3.5 w-3.5 text-primary" />}
+        actions={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={scanning}
+            onClick={async () => {
+              setScanning(true);
+              try {
+                setLanPeers(await discoverLanPeers());
+              } finally {
+                setScanning(false);
+              }
+            }}
+          >
+            {scanning ? "Scanning…" : "Scan"}
+          </Button>
+        }
+        contentClassName="space-y-1.5"
+      >
+        {lanPeers.length > 0
+          ? lanPeers.map((peer) => (
+              <ListRow
+                key={peer.coordinatorUrl}
+                title={peer.hostname}
+                subtitle={peer.coordinatorUrl}
+                monoSubtitle
+                actions={<Badge variant="outline">{peer.repos.length}</Badge>}
+              />
+            ))
+          : null}
+      </SectionCard>
 
       {live.recentEvents.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-1.5">
-              <Radio className="h-3.5 w-3.5 text-primary" />
-              Activity
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ul className="space-y-1.5 text-[11px]">
-              {live.recentEvents.slice(0, 6).map((evt, idx) => (
-                <li
-                  key={`${evt.timestamp}-${idx}`}
-                  className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background/40 px-2 py-1"
-                >
-                  <div className="min-w-0 truncate">
-                    <Badge variant="outline" className="mr-1.5">
-                      {evt.kind}
-                    </Badge>
-                    <span className="font-mono">{evt.path || evt.detail}</span>
-                  </div>
-                  <span className="shrink-0 text-[10px] text-muted-foreground">
-                    {evt.bytes > 0 ? formatBytes(evt.bytes) : evt.detail}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
+        <SectionCard
+          title="Activity"
+          icon={<Radio className="h-3.5 w-3.5 text-primary" />}
+          contentClassName="space-y-1.5"
+        >
+          {live.recentEvents.slice(0, 6).map((evt, idx) => (
+            <ListRow
+              key={`${evt.timestamp}-${idx}`}
+              title={<span className="font-mono text-[11px]">{evt.path || evt.detail}</span>}
+              badges={<Badge variant="outline">{evt.kind}</Badge>}
+              actions={
+                <span className="text-[10px] text-muted-foreground">
+                  {evt.bytes > 0 ? formatBytes(evt.bytes) : evt.detail}
+                </span>
+              }
+              className="py-1.5"
+            />
+          ))}
+        </SectionCard>
       )}
     </div>
   );

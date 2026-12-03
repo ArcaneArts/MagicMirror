@@ -176,3 +176,26 @@ export interface ExtensionHealth {
   needsUserApproval: boolean;
   issues: string[];
 }
+
+export interface InviteRecord {
+  code: string;
+  repoId: string;
+  role: string;
+  expiresAt: number;
+  maxUses: number;
+  uses: number;
+}
+
+export interface RevisionAvailability {
+  revision: string;
+  path: string;
+  size: number;
+  cloud: boolean;
+  peers: string[];
+}
+
+export interface RepoAvailability {
+  repoId: string;
+  sequence: number;
+  items: RevisionAvailability[];
+}

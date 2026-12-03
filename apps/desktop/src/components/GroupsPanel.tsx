@@ -1,27 +1,20 @@
 import { useState } from "react";
+import { FolderPlus, KeyRound, Link2, Plug, Trash2, Unplug } from "lucide-react";
 import {
-  Check,
-  Copy,
-  FolderOpen,
-  FolderPlus,
-  KeyRound,
-  Link2,
-  Plug,
-  Trash2,
-  Unplug,
-} from "lucide-react";
+  CopyActionButton,
+  EmptyState,
+  FolderPickerInput,
+  FormField,
+  NoticeBanner,
+  SectionCard,
+} from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  connectMirror,
-  createRepoInvite,
-  disconnectMirror,
-  pickFolder,
-  shareFolder,
-} from "@/lib/tauri";
+import { Select } from "@/components/ui/select";
+import { connectMirror, createRepoInvite, disconnectMirror, shareFolder } from "@/lib/tauri";
 import type { DesktopState, FolderMode, SyncGroup } from "@/lib/types";
 
 interface GroupsPanelProps {
@@ -53,13 +46,6 @@ export function GroupsPanel({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  async function copyText(text: string, tag: string) {
-    await navigator.clipboard.writeText(text);
-    setCopiedId(tag);
-    window.setTimeout(() => setCopiedId((curr) => (curr === tag ? null : curr)), 2000);
-  }
 
   async function handleShare(e: React.FormEvent) {
     e.preventDefault();
@@ -77,7 +63,7 @@ export function GroupsPanel({
       onStateChange(res.state);
       setName("");
       setRootPath("");
-      await copyText(res.readInviteKey, "new-share");
+      await navigator.clipboard.writeText(res.readInviteKey);
       setNotice(`Created "${res.group.name}". Read key copied.`);
     } catch (err) {
       setError(String(err));
@@ -90,10 +76,11 @@ export function GroupsPanel({
     setError(null);
     try {
       const key = await createRepoInvite(group.repoId, role);
-      await copyText(key, `${group.id}-${role}`);
+      await navigator.clipboard.writeText(key);
       setNotice(`Copied ${role} key for "${group.name}".`);
     } catch (err) {
       setError(String(err));
+      throw err;
     }
   }
 
@@ -111,16 +98,8 @@ export function GroupsPanel({
 
   return (
     <div className="space-y-3">
-      {notice && (
-        <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-300">
-          {notice}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/15 p-2 text-[11px] text-red-300">
-          {error}
-        </div>
-      )}
+      {notice && <NoticeBanner tone="success" message={notice} onDismiss={() => setNotice(null)} />}
+      {error && <NoticeBanner tone="error" message={error} onDismiss={() => setError(null)} />}
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold">Mirrors</span>
@@ -132,8 +111,8 @@ export function GroupsPanel({
 
       {groups.length === 0 ? (
         <Card>
-          <CardContent className="p-4 text-center text-xs text-muted-foreground">
-            No mirrors yet.
+          <CardContent className="p-4">
+            <EmptyState message="No mirrors yet." centered />
           </CardContent>
         </Card>
       ) : (
@@ -144,63 +123,46 @@ export function GroupsPanel({
             return (
               <Card key={group.id}>
                 <CardContent className="space-y-2 p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-xs font-semibold">{group.name}</span>
-                        <Badge variant="outline">{MODE_LABELS[group.mode]}</Badge>
-                        <Badge
-                          variant={
-                            group.disconnected
-                              ? "warning"
-                              : running || group.mode === "on-demand"
-                                ? "success"
-                                : "secondary"
-                          }
-                        >
-                          {group.disconnected
-                            ? "Disconnected"
-                            : running
-                              ? "Connected"
-                              : group.mode === "on-demand"
-                                ? "On-Demand"
-                                : "Idle"}
-                        </Badge>
-                      </div>
-                      <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                        {group.rootPath || group.finderMountPath}
-                      </p>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold">{group.name}</span>
+                      <Badge variant="outline">{MODE_LABELS[group.mode]}</Badge>
+                      <Badge
+                        variant={
+                          group.disconnected
+                            ? "warning"
+                            : running || group.mode === "on-demand"
+                              ? "success"
+                              : "secondary"
+                        }
+                      >
+                        {group.disconnected
+                          ? "Disconnected"
+                          : running
+                            ? "Connected"
+                            : group.mode === "on-demand"
+                              ? "On-Demand"
+                              : "Idle"}
+                      </Badge>
                     </div>
+                    <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                      {group.rootPath || group.finderMountPath}
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-2">
                     <div className="flex items-center gap-1">
                       {isLocalHost && (
                         <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleCopyInvite(group, "read")}
-                          >
-                            {copiedId === `${group.id}-read` ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            Read Key
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => void handleCopyInvite(group, "write")}
-                          >
-                            {copiedId === `${group.id}-write` ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <KeyRound className="h-3 w-3" />
-                            )}
-                            Write Key
-                          </Button>
+                          <CopyActionButton
+                            label="Read Key"
+                            onCopy={() => handleCopyInvite(group, "read")}
+                          />
+                          <CopyActionButton
+                            label="Write Key"
+                            icon={<KeyRound className="h-3 w-3" />}
+                            onCopy={() => handleCopyInvite(group, "write")}
+                          />
                         </>
                       )}
                     </div>
@@ -240,89 +202,72 @@ export function GroupsPanel({
         </div>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-1.5">
-            <FolderPlus className="h-3.5 w-3.5 text-primary" />
-            Create Seed Mirror
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleShare} className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <Label htmlFor="group-name">Name</Label>
-              <Input
-                id="group-name"
-                placeholder="Folder name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="group-mode">Mode</Label>
-              <select
-                id="group-mode"
-                value={mode}
-                onChange={(e) => setMode(e.target.value as FolderMode)}
-                className="flex h-8 w-full rounded-md border border-input bg-background/60 px-2 text-xs"
-              >
-                <option value="full-sync">Seed Mirror</option>
-                <option value="seeder">Headless Seeder</option>
-              </select>
-            </div>
-            <div className="col-span-2 space-y-1">
-              <Label htmlFor="group-root">Folder</Label>
-              <div className="flex gap-1.5">
-                <Input
-                  id="group-root"
-                  placeholder="~/Projects/MyFolder"
-                  value={rootPath}
-                  onChange={(e) => setRootPath(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={async () => {
-                    const chosen = await pickFolder();
-                    if (chosen) {
-                      setRootPath(chosen);
-                      if (!name.trim()) {
-                        const base = chosen.split("/").filter(Boolean).pop();
-                        if (base) setName(base);
-                      }
-                    }
-                  }}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-            <div className="col-span-2 flex items-center justify-between gap-2">
-              <Label htmlFor="group-copies">Min external copies</Label>
-              <Input
-                id="group-copies"
-                type="number"
-                min={1}
-                max={5}
-                value={minCopies}
-                onChange={(e) => setMinCopies(Math.max(1, Number(e.target.value) || 1))}
-                className="w-20 text-right tabular-nums"
-              />
-            </div>
-            <div className="col-span-2 pt-1">
-              <Button
-                type="submit"
-                size="sm"
-                disabled={shareBusy || !name.trim() || !rootPath.trim()}
-                className="w-full"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                {shareBusy ? "Creating…" : "Create Seed Mirror"}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+      <SectionCard
+        title="Create Seed Mirror"
+        icon={<FolderPlus className="h-3.5 w-3.5 text-primary" />}
+      >
+        <form onSubmit={handleShare} className="grid grid-cols-2 gap-2">
+          <FormField id="group-name" label="Name">
+            <Input
+              id="group-name"
+              placeholder="Folder name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </FormField>
+
+          <FormField id="group-mode" label="Mode">
+            <Select
+              id="group-mode"
+              value={mode}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === "full-sync" || val === "seeder") setMode(val);
+              }}
+            >
+              <option value="full-sync">Seed Mirror</option>
+              <option value="seeder">Headless Seeder</option>
+            </Select>
+          </FormField>
+
+          <FormField id="group-root" label="Folder" className="col-span-2">
+            <FolderPickerInput
+              id="group-root"
+              placeholder="~/Projects/MyFolder"
+              value={rootPath}
+              onChange={setRootPath}
+              onPickBasename={(base) => {
+                if (!name.trim()) setName(base);
+              }}
+            />
+          </FormField>
+
+          <div className="col-span-2 flex items-center justify-between gap-2">
+            <Label htmlFor="group-copies">Min external copies</Label>
+            <Input
+              id="group-copies"
+              type="number"
+              min={1}
+              max={5}
+              value={minCopies}
+              onChange={(e) => setMinCopies(Math.max(1, Number(e.target.value) || 1))}
+              className="w-20 text-right tabular-nums"
+            />
+          </div>
+
+          <div className="col-span-2 pt-1">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={shareBusy || !name.trim() || !rootPath.trim()}
+              className="w-full"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              {shareBusy ? "Creating…" : "Create Seed Mirror"}
+            </Button>
+          </div>
+        </form>
+      </SectionCard>
     </div>
   );
 }

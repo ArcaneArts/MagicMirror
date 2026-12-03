@@ -5,12 +5,14 @@ import type {
   DesktopState,
   DestroyMaterializeResponse,
   ExtensionHealth,
+  InviteRecord,
   JoinRepositoryRequest,
   JoinRepositoryResponse,
   LanBeacon,
   LiveCoordinatorStatus,
   LiveMemberView,
   Membership,
+  RepoAvailability,
   ShareFolderRequest,
   ShareFolderResponse,
   SyncGroup,
@@ -289,4 +291,21 @@ export async function setupMacosExtensions(): Promise<ExtensionHealth> {
 export async function openExtensionSettings(): Promise<void> {
   if (!isTauri) return;
   return invoke<void>("open_extension_settings");
+}
+
+export async function listRepoInvites(repoId: string): Promise<InviteRecord[]> {
+  if (!isTauri) return [];
+  return invoke<InviteRecord[]>("list_repo_invites", { repoId });
+}
+
+export async function revokeRepoInvite(repoId: string, code: string): Promise<void> {
+  if (!isTauri) return;
+  return invoke<void>("revoke_repo_invite", { repoId, code });
+}
+
+export async function getRepoAvailability(repoId: string): Promise<RepoAvailability> {
+  if (!isTauri) {
+    return { repoId, sequence: 0, items: [] };
+  }
+  return invoke<RepoAvailability>("get_repo_availability", { repoId });
 }

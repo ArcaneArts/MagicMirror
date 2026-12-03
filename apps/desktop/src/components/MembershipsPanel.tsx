@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Plus, RefreshCw, Shield, Trash2, UserCheck, UserX } from "lucide-react";
+import { EmptyState, FormField, ListRow, SectionCard } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
+import { sanitizeDeviceId } from "@/lib/format";
 import { listLiveMembers, updateLiveMember } from "@/lib/tauri";
 import type { LiveMemberView, MemberRole, Membership, SyncGroup } from "@/lib/types";
 
@@ -50,10 +51,7 @@ export function MembershipsPanel({
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    const id = deviceId
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-");
+    const id = sanitizeDeviceId(deviceId);
     if (!id || !principal.trim()) return;
     setBusy(true);
     try {
@@ -75,53 +73,45 @@ export function MembershipsPanel({
 
   return (
     <div className="space-y-3">
-      <Card>
-        <CardHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardTitle className="flex items-center gap-1.5">
-              <Shield className="h-3.5 w-3.5 text-primary" />
-              Devices
-            </CardTitle>
-            <div className="flex items-center gap-1.5">
-              <select
-                value={selectedRepo}
-                onChange={(e) => setSelectedRepo(e.target.value)}
-                className="h-7 rounded-md border border-input bg-background/60 px-2 text-[11px]"
-              >
-                <option value="default">default</option>
-                {localRepos.map((g) => (
-                  <option key={g.id} value={g.repoId}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-              <Button size="icon" variant="ghost" onClick={() => void refreshLive()}>
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingLive ? "animate-spin" : ""}`} />
-              </Button>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {liveMembers.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">No devices enrolled.</p>
-          ) : (
-            liveMembers.map((m) => (
-              <div
-                key={m.id}
-                className="flex items-center justify-between gap-2 rounded-md border bg-background/40 p-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-xs font-medium">{m.deviceName || m.id}</span>
-                    <Badge variant={m.revoked ? "destructive" : "success"}>
-                      {m.revoked ? "revoked" : m.role}
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
-                    {m.principal || "member"}
-                    {m.peer ? ` · ${m.peer}` : ""}
-                  </p>
-                </div>
+      <SectionCard
+        title="Devices"
+        icon={<Shield className="h-3.5 w-3.5 text-primary" />}
+        actions={
+          <>
+            <Select
+              compact
+              value={selectedRepo}
+              onChange={(e) => setSelectedRepo(e.target.value)}
+              className="w-auto"
+            >
+              <option value="default">default</option>
+              {localRepos.map((g) => (
+                <option key={g.id} value={g.repoId}>
+                  {g.name}
+                </option>
+              ))}
+            </Select>
+            <Button size="icon" variant="ghost" onClick={() => void refreshLive()} title="Refresh">
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingLive ? "animate-spin" : ""}`} />
+            </Button>
+          </>
+        }
+        contentClassName="space-y-2"
+      >
+        {liveMembers.length === 0 ? (
+          <EmptyState message="No devices enrolled." />
+        ) : (
+          liveMembers.map((m) => (
+            <ListRow
+              key={m.id}
+              title={m.deviceName || m.id}
+              badges={
+                <Badge variant={m.revoked ? "destructive" : "success"}>
+                  {m.revoked ? "revoked" : m.role}
+                </Badge>
+              }
+              subtitle={`${m.principal || "member"}${m.peer ? ` · ${m.peer}` : ""}`}
+              actions={
                 <Button
                   size="sm"
                   variant="outline"
@@ -129,87 +119,81 @@ export function MembershipsPanel({
                     await updateLiveMember(selectedRepo, m.id, undefined, !m.revoked);
                     await refreshLive();
                   }}
+                  title={m.revoked ? "Restore access" : "Revoke access"}
                 >
                   {m.revoked ? <UserCheck className="h-3 w-3" /> : <UserX className="h-3 w-3" />}
                 </Button>
-              </div>
-            ))
-          )}
-        </CardContent>
-      </Card>
+              }
+            />
+          ))
+        )}
+      </SectionCard>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Add Device</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {memberships.map((member) => (
-            <div
-              key={member.id}
-              className="flex items-center justify-between gap-2 rounded-md border bg-background/40 p-2"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-medium">{member.deviceName}</span>
-                  <Badge variant="secondary">{member.role}</Badge>
-                </div>
-                <p className="truncate text-[10px] text-muted-foreground">{member.principal}</p>
-              </div>
-              <Button size="sm" variant="ghost" onClick={() => onRemove(member.id)}>
+      <SectionCard title="Add Device" contentClassName="space-y-2">
+        {memberships.map((member) => (
+          <ListRow
+            key={member.id}
+            title={member.deviceName}
+            badges={<Badge variant="secondary">{member.role}</Badge>}
+            subtitle={member.principal}
+            actions={
+              <Button size="sm" variant="ghost" onClick={() => void onRemove(member.id)}>
                 <Trash2 className="h-3 w-3 text-muted-foreground hover:text-destructive" />
               </Button>
-            </div>
-          ))}
+            }
+          />
+        ))}
 
-          <form onSubmit={handleAdd} className="grid grid-cols-2 gap-2 pt-1">
-            <div className="space-y-1">
-              <Label htmlFor="member-id">ID</Label>
-              <Input
-                id="member-id"
-                placeholder="studio-mac"
-                value={deviceId}
-                onChange={(e) => setDeviceId(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="member-principal">User</Label>
-              <Input
-                id="member-principal"
-                value={principal}
-                onChange={(e) => setPrincipal(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="member-name">Name</Label>
-              <Input
-                id="member-name"
-                placeholder="Mac Studio"
-                value={deviceName}
-                onChange={(e) => setDeviceName(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="member-role">Role</Label>
-              <select
-                id="member-role"
-                value={role}
-                onChange={(e) => setRole(e.target.value as MemberRole)}
-                className="flex h-8 w-full rounded-md border border-input bg-background/60 px-2 text-xs"
-              >
-                <option value="read">Read</option>
-                <option value="write">Write</option>
-                <option value="admin">Admin</option>
-              </select>
-            </div>
-            <div className="col-span-2 pt-1">
-              <Button type="submit" size="sm" disabled={busy || !deviceId.trim()} className="w-full">
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+        <form onSubmit={handleAdd} className="grid grid-cols-2 gap-2 pt-1">
+          <FormField id="member-id" label="ID">
+            <Input
+              id="member-id"
+              placeholder="studio-mac"
+              value={deviceId}
+              onChange={(e) => setDeviceId(e.target.value)}
+            />
+          </FormField>
+
+          <FormField id="member-principal" label="User">
+            <Input
+              id="member-principal"
+              value={principal}
+              onChange={(e) => setPrincipal(e.target.value)}
+            />
+          </FormField>
+
+          <FormField id="member-name" label="Name">
+            <Input
+              id="member-name"
+              placeholder="Mac Studio"
+              value={deviceName}
+              onChange={(e) => setDeviceName(e.target.value)}
+            />
+          </FormField>
+
+          <FormField id="member-role" label="Role">
+            <Select
+              id="member-role"
+              value={role}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === "read" || val === "write" || val === "admin") setRole(val);
+              }}
+            >
+              <option value="read">Read</option>
+              <option value="write">Write</option>
+              <option value="admin">Admin</option>
+            </Select>
+          </FormField>
+
+          <div className="col-span-2 pt-1">
+            <Button type="submit" size="sm" disabled={busy || !deviceId.trim()} className="w-full">
+              <Plus className="h-3.5 w-3.5" />
+              Add
+            </Button>
+          </div>
+        </form>
+      </SectionCard>
     </div>
   );
 }
