@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { discoverLanPeers } from "@/lib/tauri";
 import type { DesktopState, LanBeacon, LiveCoordinatorStatus } from "@/lib/types";
@@ -34,7 +34,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
   const [scanning, setScanning] = useState(false);
   const protectionPct =
     live.totalFiles > 0 ? Math.round((live.protectedFiles / live.totalFiles) * 100) : 100;
-  const enabledGroups = state.groups.filter((g) => g.enabled).length;
+  const connectedMirrors = state.groups.filter((g) => g.enabled && !g.disconnected).length;
 
   return (
     <div className="space-y-3">
@@ -42,30 +42,12 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
         <Card>
           <CardContent className="p-3">
             <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Sequence</span>
-              <Activity className="h-3.5 w-3.5 text-primary" />
-            </div>
-            <div className="mt-1.5 text-lg font-semibold tabular-nums">
-              {live.connected ? `#${live.sequence}` : "—"}
-            </div>
-            <p className="text-[10px] text-muted-foreground">
-              {live.embeddedRunning ? "Embedded Rust live" : live.connected ? "Connected" : "Standby"}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-3">
-            <div className="flex items-center justify-between text-muted-foreground">
-              <span className="text-[11px]">Workers</span>
+              <span className="text-[11px]">Mirrors</span>
               <FolderSync className="h-3.5 w-3.5 text-primary" />
             </div>
-            <div className="mt-1.5 text-lg font-semibold tabular-nums">
-              {live.activeWorkers.length}/{enabledGroups}
+            <div className="mt-1 text-lg font-semibold tabular-nums">
+              {connectedMirrors}/{state.groups.length}
             </div>
-            <p className="text-[10px] text-muted-foreground">
-              Served {formatBytes(live.bytesServed)}
-            </p>
           </CardContent>
         </Card>
 
@@ -75,10 +57,19 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
               <span className="text-[11px]">Peers</span>
               <Users className="h-3.5 w-3.5 text-primary" />
             </div>
-            <div className="mt-1.5 text-lg font-semibold tabular-nums">
-              {live.activePeers}
+            <div className="mt-1 text-lg font-semibold tabular-nums">{live.activePeers}</div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-3">
+            <div className="flex items-center justify-between text-muted-foreground">
+              <span className="text-[11px]">Served</span>
+              <Activity className="h-3.5 w-3.5 text-primary" />
             </div>
-            <p className="text-[10px] text-muted-foreground">Active in last 60s</p>
+            <div className="mt-1 text-lg font-semibold tabular-nums">
+              {formatBytes(live.bytesServed)}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -88,23 +79,20 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              Offload Protection &amp; Sync Progress
+              Protection
             </CardTitle>
             <Badge variant={state.paused ? "warning" : live.connected ? "success" : "secondary"}>
-              {state.paused ? "Paused" : live.connected ? `${protectionPct}% Protected` : "Standby"}
+              {state.paused ? "Paused" : live.connected ? `${protectionPct}%` : "Idle"}
             </Badge>
           </div>
-          <CardDescription>
-            LAN coordinator: <span className="font-mono">{live.advertiseUrl || "—"}</span>
-          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-2.5">
+        <CardContent className="space-y-2">
           <Progress value={live.connected ? protectionPct : 0} />
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>
-              {live.protectedFiles} of {live.totalFiles} files externally retained
+              {live.protectedFiles}/{live.totalFiles} replicated
             </span>
-            <span>Quiet settle: {state.settings.quietSettleSeconds}s</span>
+            <span className="font-mono text-[10px]">{live.advertiseUrl || "—"}</span>
           </div>
           {live.error && (
             <div className="flex items-start gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 p-2 text-[11px] text-amber-200">
@@ -119,7 +107,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center justify-between">
-              <span>Pending Protection</span>
+              <span>Pending</span>
               <Badge variant={live.pendingProtection.length > 0 ? "warning" : "secondary"}>
                 {live.pendingProtection.length}
               </Badge>
@@ -129,7 +117,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
             {live.pendingProtection.length === 0 ? (
               <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                No unprotected revisions
+                None
               </div>
             ) : (
               <ul className="space-y-1 text-[11px] font-mono text-amber-300">
@@ -156,7 +144,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
             {live.conflicts.length === 0 ? (
               <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                No conflict copies
+                None
               </div>
             ) : (
               <ul className="space-y-1 text-[11px] font-mono text-red-400">
@@ -177,7 +165,7 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
           <div className="flex items-center justify-between">
             <CardTitle className="flex items-center gap-1.5">
               <Radar className="h-3.5 w-3.5 text-primary" />
-              Nearby LAN Peers
+              LAN Peers
             </CardTitle>
             <Button
               size="sm"
@@ -192,19 +180,12 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
                 }
               }}
             >
-              {scanning ? "Scanning…" : "Scan LAN"}
+              {scanning ? "Scanning…" : "Scan"}
             </Button>
           </div>
-          <CardDescription>
-            Broadcasts UDP beacons on port 41819 when LAN sharing is enabled.
-          </CardDescription>
         </CardHeader>
-        <CardContent>
-          {lanPeers.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
-              Click Scan LAN to discover nearby Magic Mirror coordinators.
-            </p>
-          ) : (
+        {lanPeers.length > 0 && (
+          <CardContent>
             <ul className="space-y-1.5 text-[11px]">
               {lanPeers.map((peer) => (
                 <li
@@ -212,32 +193,28 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
                   className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background/40 px-2 py-1.5"
                 >
                   <div className="min-w-0">
-                    <div className="font-medium truncate">{peer.hostname}</div>
-                    <div className="font-mono text-[10px] text-muted-foreground truncate">
+                    <div className="truncate font-medium">{peer.hostname}</div>
+                    <div className="truncate font-mono text-[10px] text-muted-foreground">
                       {peer.coordinatorUrl}
                     </div>
                   </div>
-                  <Badge variant="outline">{peer.repos.length} repos</Badge>
+                  <Badge variant="outline">{peer.repos.length}</Badge>
                 </li>
               ))}
             </ul>
-          )}
-        </CardContent>
+          </CardContent>
+        )}
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-1.5">
-            <Radio className="h-3.5 w-3.5 text-primary" />
-            Recent Sync Activity
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          {live.recentEvents.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
-              Share a folder or join a repository under Groups to see live sync activity.
-            </p>
-          ) : (
+      {live.recentEvents.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-1.5">
+              <Radio className="h-3.5 w-3.5 text-primary" />
+              Activity
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
             <ul className="space-y-1.5 text-[11px]">
               {live.recentEvents.slice(0, 6).map((evt, idx) => (
                 <li
@@ -256,9 +233,9 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
                 </li>
               ))}
             </ul>
-          )}
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

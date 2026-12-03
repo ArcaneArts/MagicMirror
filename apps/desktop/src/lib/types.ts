@@ -28,6 +28,8 @@ export interface SyncGroup {
   peerSecret: string;
   role: string;
   finderDomainId: string;
+  finderMountPath: string;
+  disconnected: boolean;
 }
 
 export interface AppSettings {
@@ -111,8 +113,28 @@ export interface JoinRepositoryRequest {
   inviteKey: string;
   mode: FolderMode;
   destinationPath: string;
+  customName?: string;
   deviceName: string;
   principal: string;
+}
+
+export interface MaterializeReport {
+  downloaded: number;
+  alreadyPresent: number;
+  unavailable: string[];
+}
+
+export interface DestroyMaterializeResponse {
+  state: DesktopState;
+  report: MaterializeReport;
+}
+
+export interface FinderActionPayload {
+  action: string;
+  path: string;
+  defaultName: string;
+  groupId: string;
+  inviteKey: string;
 }
 
 export interface JoinRepositoryResponse {

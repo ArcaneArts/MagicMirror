@@ -3,6 +3,7 @@ import type {
   AppSettings,
   DashboardSnapshot,
   DesktopState,
+  DestroyMaterializeResponse,
   JoinRepositoryRequest,
   JoinRepositoryResponse,
   LanBeacon,
@@ -91,6 +92,41 @@ export async function togglePaused(paused: boolean): Promise<DesktopState> {
   return invoke<DesktopState>("set_paused", { paused });
 }
 
+export async function disconnectMirror(id: string): Promise<DesktopState> {
+  if (!isTauri) {
+    mockState.groups = mockState.groups.map((g) => (g.id === id ? { ...g, disconnected: true } : g));
+    return structuredClone(mockState);
+  }
+  return invoke<DesktopState>("disconnect_mirror", { id });
+}
+
+export async function connectMirror(id: string): Promise<DesktopState> {
+  if (!isTauri) {
+    mockState.groups = mockState.groups.map((g) => (g.id === id ? { ...g, disconnected: false } : g));
+    return structuredClone(mockState);
+  }
+  return invoke<DesktopState>("connect_mirror", { id });
+}
+
+export async function destroyMirrorMaterialize(id: string): Promise<DestroyMaterializeResponse> {
+  if (!isTauri) {
+    mockState.groups = mockState.groups.filter((g) => g.id !== id);
+    return {
+      state: structuredClone(mockState),
+      report: { downloaded: 0, alreadyPresent: 0, unavailable: [] },
+    };
+  }
+  return invoke<DestroyMaterializeResponse>("destroy_mirror_materialize", { id });
+}
+
+export async function destroyMirrorDelete(id: string): Promise<DesktopState> {
+  if (!isTauri) {
+    mockState.groups = mockState.groups.filter((g) => g.id !== id);
+    return structuredClone(mockState);
+  }
+  return invoke<DesktopState>("destroy_mirror_delete", { id });
+}
+
 export async function upsertMembership(member: Membership): Promise<DesktopState> {
   if (!isTauri) {
     const idx = mockState.memberships.findIndex((m) => m.id === member.id);
@@ -152,6 +188,8 @@ export async function shareFolder(request: ShareFolderRequest): Promise<ShareFol
       peerSecret: "",
       role: "admin",
       finderDomainId: "",
+      finderMountPath: "",
+      disconnected: false,
     };
     mockState.groups.push(group);
     return {
@@ -188,6 +226,8 @@ export async function joinRepository(
       peerSecret: "",
       role: "read",
       finderDomainId: "",
+      finderMountPath: "",
+      disconnected: false,
     };
     mockState.groups.push(group);
     return { state: structuredClone(mockState), group, finderNotice: "Browser preview join." };

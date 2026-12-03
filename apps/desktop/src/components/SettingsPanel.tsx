@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { RefreshCw, Save, Sliders, Cloud } from "lucide-react";
+import { Cloud, RefreshCw, Save, Sliders } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
@@ -34,7 +34,7 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
         defaultMinCopies: Math.max(1, draft.defaultMinCopies),
         coordinatorPort: draft.coordinatorPort || 8100,
       });
-      setSavedNotice("Settings saved and embedded workers reconciled.");
+      setSavedNotice("Saved.");
     } finally {
       setSaving(false);
     }
@@ -44,46 +44,44 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
     <form onSubmit={handleSave} className="space-y-3">
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-1.5">
-            <Sliders className="h-3.5 w-3.5 text-primary" />
-            Embedded Coordinator &amp; LAN Sharing
+          <CardTitle className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5">
+              <Sliders className="h-3.5 w-3.5 text-primary" />
+              General
+            </span>
+            <span className="font-mono text-[10px] font-normal text-muted-foreground">
+              {advertiseUrl || ""}
+            </span>
           </CardTitle>
-          <CardDescription>
-            Active invite address: <span className="font-mono">{advertiseUrl || "—"}</span>
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <div>
-              <Label>Run embedded Rust coordinator</Label>
-              <p className="text-[10px] text-muted-foreground">
-                Hosts SQLite multi-repo state locally with zero PostgreSQL setup.
-              </p>
-            </div>
-            <Switch
-              checked={draft.embeddedCoordinatorEnabled}
-              onCheckedChange={(checked) =>
-                setDraft({ ...draft, embeddedCoordinatorEnabled: checked })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div>
-              <Label>Allow LAN / VPN peer connections</Label>
-              <p className="text-[10px] text-muted-foreground">
-                Binds on 0.0.0.0 so other computers on your LAN/Tailscale can join.
-              </p>
-            </div>
+            <Label>Allow LAN connections</Label>
             <Switch
               checked={draft.allowLan}
               onCheckedChange={(checked) => setDraft({ ...draft, allowLan: checked })}
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="flex items-center justify-between">
+            <Label>Start minimized</Label>
+            <Switch
+              checked={draft.startMinimizedToTray}
+              onCheckedChange={(checked) => setDraft({ ...draft, startMinimizedToTray: checked })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <Label>Quiesced Git sync</Label>
+            <Switch
+              checked={draft.quiescedGitEnabled}
+              onCheckedChange={(checked) => setDraft({ ...draft, quiescedGitEnabled: checked })}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-1">
             <div className="space-y-1">
-              <Label htmlFor="coord-port">Coordinator Port</Label>
+              <Label htmlFor="coord-port">Port</Label>
               <Input
                 id="coord-port"
                 type="number"
@@ -96,7 +94,7 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="settle-sec">Quiet Settle Delay (s)</Label>
+              <Label htmlFor="settle-sec">Settle delay (s)</Label>
               <Input
                 id="settle-sec"
                 type="number"
@@ -114,42 +112,13 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="adv-url">Override Advertise URL (optional)</Label>
+            <Label htmlFor="adv-url">Advertise URL</Label>
             <Input
               id="adv-url"
-              placeholder="Auto-detected LAN IP (or https://sync.example.com)"
+              placeholder="Auto"
               value={draft.advertiseUrl}
               onChange={(e) => setDraft({ ...draft, advertiseUrl: e.target.value })}
             />
-          </div>
-
-          <Separator className="my-2" />
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <Label>Start minimized in system tray</Label>
-                <p className="text-[10px] text-muted-foreground">
-                  Closing this window hides it back to the menu bar icon.
-                </p>
-              </div>
-              <Switch
-                checked={draft.startMinimizedToTray}
-                onCheckedChange={(checked) => setDraft({ ...draft, startMinimizedToTray: checked })}
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <Label>Quiesced Git mode</Label>
-                <p className="text-[10px] text-muted-foreground">
-                  Allow syncing standalone repositories when no Git locks are active.
-                </p>
-              </div>
-              <Switch
-                checked={draft.quiescedGitEnabled}
-                onCheckedChange={(checked) => setDraft({ ...draft, quiescedGitEnabled: checked })}
-              />
-            </div>
           </div>
         </CardContent>
       </Card>
@@ -158,35 +127,30 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
         <CardHeader>
           <CardTitle className="flex items-center gap-1.5">
             <Cloud className="h-3.5 w-3.5 text-primary" />
-            Optional Cloud Offload Backends (S3 / MinIO &amp; GCS)
+            Cloud Storage
           </CardTitle>
-          <CardDescription>
-            Peer-to-peer offload works without cloud. Configure S3 or Google Cloud Storage for
-            always-on cloud redundancy.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <Label htmlFor="s3-endpoint">S3 / MinIO Endpoint</Label>
+              <Label htmlFor="s3-endpoint">S3 Endpoint</Label>
               <Input
                 id="s3-endpoint"
-                placeholder="https://s3.us-east-1.amazonaws.com"
+                placeholder="https://..."
                 value={draft.s3Endpoint}
                 onChange={(e) => setDraft({ ...draft, s3Endpoint: e.target.value })}
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="s3-bucket">S3 Bucket (Object Lock)</Label>
+              <Label htmlFor="s3-bucket">S3 Bucket</Label>
               <Input
                 id="s3-bucket"
-                placeholder="magic-mirror-prod"
                 value={draft.s3Bucket}
                 onChange={(e) => setDraft({ ...draft, s3Bucket: e.target.value })}
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="s3-ak">S3 Access Key</Label>
+              <Label htmlFor="s3-ak">Access Key</Label>
               <Input
                 id="s3-ak"
                 value={draft.s3AccessKey}
@@ -194,7 +158,7 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="s3-sk">S3 Secret Key</Label>
+              <Label htmlFor="s3-sk">Secret Key</Label>
               <Input
                 id="s3-sk"
                 type="password"
@@ -204,7 +168,7 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
             </div>
           </div>
           <div className="flex items-center justify-between pt-1">
-            <Label>Count S3 endpoint as external failure domain (HTTPS only)</Label>
+            <Label>External S3 offload</Label>
             <Switch
               checked={draft.s3External}
               onCheckedChange={(checked) => setDraft({ ...draft, s3External: checked })}
@@ -218,13 +182,12 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
               <Label htmlFor="gcs-bucket">GCS Bucket</Label>
               <Input
                 id="gcs-bucket"
-                placeholder="my-mirror-gcs-bucket"
                 value={draft.gcsBucket}
                 onChange={(e) => setDraft({ ...draft, gcsBucket: e.target.value })}
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="gcs-token">GCS OAuth Bearer Token</Label>
+              <Label htmlFor="gcs-token">GCS Token</Label>
               <Input
                 id="gcs-token"
                 type="password"
@@ -234,7 +197,7 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
             </div>
           </div>
           <div className="flex items-center justify-between pt-1">
-            <Label>Count GCS bucket as external failure domain</Label>
+            <Label>External GCS offload</Label>
             <Switch
               checked={draft.gcsExternal}
               onCheckedChange={(checked) => setDraft({ ...draft, gcsExternal: checked })}
@@ -243,8 +206,12 @@ export function SettingsPanel({ settings, advertiseUrl, onSave }: SettingsPanelP
 
           <div className="pt-2">
             <Button type="submit" size="sm" disabled={saving} className="w-full">
-              {saving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-              {saving ? "Saving…" : "Save Settings & Reconcile Workers"}
+              {saving ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              {saving ? "Saving…" : "Save"}
             </Button>
             {savedNotice && (
               <p className="mt-1.5 text-center text-[11px] text-emerald-400">{savedNotice}</p>

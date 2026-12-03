@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   FolderSync,
@@ -9,27 +10,37 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
+import { CreateMirrorModal } from "@/components/CreateMirrorModal";
+import { DestroyMirrorModal } from "@/components/DestroyMirrorModal";
 import { GroupsPanel } from "@/components/GroupsPanel";
 import { MembershipsPanel } from "@/components/MembershipsPanel";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { SettingsPanel } from "@/components/SettingsPanel";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getDashboard,
-  removeGroup,
   removeMembership,
   saveSettings,
   togglePaused,
-  upsertGroup,
   upsertMembership,
 } from "@/lib/tauri";
-import type { DashboardSnapshot } from "@/lib/types";
+import type { DashboardSnapshot, FinderActionPayload, SyncGroup } from "@/lib/types";
+
+const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState("mirrors");
+  const [banner, setBanner] = useState<string | null>(null);
+
+  const [createModal, setCreateModal] = useState<{ open: boolean; path: string; name: string }>({
+    open: false,
+    path: "",
+    name: "",
+  });
+  const [destroyTarget, setDestroyTarget] = useState<SyncGroup | null>(null);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -49,10 +60,41 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => {
+    if (!isTauri) return;
+    let unlisten: (() => void) | undefined;
+    void listen<FinderActionPayload>("finder-action", async (event) => {
+      const payload = event.payload;
+      const latest = await getDashboard();
+      setSnapshot(latest);
+      setTab("mirrors");
+      if (payload.action === "create-mirror") {
+        setCreateModal({ open: true, path: payload.path, name: payload.defaultName });
+      } else if (payload.action === "destroy") {
+        const match = latest.state.groups.find((g) => g.id === payload.groupId) ?? null;
+        if (match) setDestroyTarget(match);
+      } else if (payload.action === "seed-created") {
+        if (payload.inviteKey) {
+          void navigator.clipboard.writeText(payload.inviteKey);
+        }
+        setBanner(`Seed mirror "${payload.defaultName}" created. Invite key copied.`);
+      } else if (payload.action === "disconnect") {
+        setBanner(`Disconnected "${payload.defaultName}".`);
+      } else if (payload.action === "connect") {
+        setBanner(`Connected "${payload.defaultName}".`);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   if (!snapshot) {
     return (
       <div className="flex h-screen items-center justify-center text-xs text-muted-foreground">
-        Loading Magic Mirror…
+        Loading…
       </div>
     );
   }
@@ -61,24 +103,20 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b bg-card/80 px-4 py-2.5 backdrop-blur-md">
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b bg-card/85 px-4 py-2.5 backdrop-blur-md">
         <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/15 text-primary">
-            <Sparkles className="h-4 w-4" />
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/15 text-primary">
+            <Sparkles className="h-3.5 w-3.5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold leading-none tracking-tight">Magic Mirror</h1>
-              <Badge variant={state.paused ? "warning" : live.connected ? "success" : "secondary"}>
-                {state.paused ? "Paused" : live.connected ? "Connected" : "Local Tray"}
-              </Badge>
-            </div>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">
-              Pure Rust core · System tray control surface
-            </p>
-          </div>
+          <h1 className="text-sm font-semibold leading-none tracking-tight">Magic Mirror</h1>
+          <span
+            className={`h-2 w-2 rounded-full ${
+              state.paused ? "bg-amber-400" : live.connected ? "bg-emerald-400" : "bg-zinc-500"
+            }`}
+            title={state.paused ? "Paused" : live.connected ? "Online" : "Offline"}
+          />
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <Button
             size="sm"
             variant="outline"
@@ -95,7 +133,7 @@ export default function App() {
             variant="ghost"
             onClick={() => void refresh()}
             disabled={refreshing}
-            title="Refresh coordinator status"
+            title="Refresh"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           </Button>
@@ -103,19 +141,32 @@ export default function App() {
       </header>
 
       <main className="flex-1 p-3.5">
-        <Tabs defaultValue="overview" className="w-full">
+        {banner && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] text-emerald-300">
+            <span>{banner}</span>
+            <button
+              type="button"
+              className="text-[10px] opacity-70 hover:opacity-100 cursor-pointer"
+              onClick={() => setBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <Tabs value={tab} onValueChange={setTab} className="w-full">
           <TabsList>
             <TabsTrigger value="overview">
               <Activity className="h-3.5 w-3.5" />
               Overview
             </TabsTrigger>
+            <TabsTrigger value="mirrors">
+              <FolderSync className="h-3.5 w-3.5" />
+              Mirrors
+            </TabsTrigger>
             <TabsTrigger value="memberships">
               <Users className="h-3.5 w-3.5" />
               Members
-            </TabsTrigger>
-            <TabsTrigger value="groups">
-              <FolderSync className="h-3.5 w-3.5" />
-              Groups
             </TabsTrigger>
             <TabsTrigger value="settings">
               <Settings className="h-3.5 w-3.5" />
@@ -125,6 +176,19 @@ export default function App() {
 
           <TabsContent value="overview">
             <OverviewPanel state={state} live={live} />
+          </TabsContent>
+
+          <TabsContent value="mirrors">
+            <GroupsPanel
+              groups={state.groups}
+              activeWorkers={live.activeWorkers}
+              onStateChange={(updated) => {
+                setSnapshot({ state: updated, live });
+                void refresh();
+              }}
+              onOpenCreateMirror={() => setCreateModal({ open: true, path: "", name: "" })}
+              onRequestDestroy={(group) => setDestroyTarget(group)}
+            />
           </TabsContent>
 
           <TabsContent value="memberships">
@@ -142,27 +206,6 @@ export default function App() {
             />
           </TabsContent>
 
-          <TabsContent value="groups">
-            <GroupsPanel
-              groups={state.groups}
-              activeWorkers={live.activeWorkers}
-              onStateChange={(updated) => {
-                setSnapshot({ state: updated, live });
-                void refresh();
-              }}
-              onUpsert={async (group) => {
-                const updated = await upsertGroup(group);
-                setSnapshot({ state: updated, live });
-                void refresh();
-              }}
-              onRemove={async (id) => {
-                const updated = await removeGroup(id);
-                setSnapshot({ state: updated, live });
-                void refresh();
-              }}
-            />
-          </TabsContent>
-
           <TabsContent value="settings">
             <SettingsPanel
               settings={state.settings}
@@ -175,6 +218,28 @@ export default function App() {
           </TabsContent>
         </Tabs>
       </main>
+
+      <CreateMirrorModal
+        open={createModal.open}
+        initialPath={createModal.path}
+        initialName={createModal.name}
+        onClose={() => setCreateModal({ open: false, path: "", name: "" })}
+        onCreated={(updated, notice) => {
+          setSnapshot({ state: updated, live });
+          if (notice) setBanner(notice);
+          void refresh();
+        }}
+      />
+
+      <DestroyMirrorModal
+        group={destroyTarget}
+        onClose={() => setDestroyTarget(null)}
+        onDestroyed={(updated, notice) => {
+          setSnapshot({ state: updated, live });
+          setBanner(notice);
+          void refresh();
+        }}
+      />
     </div>
   );
 }

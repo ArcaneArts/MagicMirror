@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus, RefreshCw, Shield, Trash2, UserCheck, UserX } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { listLiveMembers, updateLiveMember } from "@/lib/tauri";
@@ -30,14 +30,13 @@ export function MembershipsPanel({
   const [principal, setPrincipal] = useState("cyberpwn");
   const [deviceName, setDeviceName] = useState("");
   const [role, setRole] = useState<MemberRole>("write");
-  const [peerUrl, setPeerUrl] = useState("http://127.0.0.1:8103");
+  const [peerUrl, setPeerUrl] = useState("");
   const [busy, setBusy] = useState(false);
 
   const refreshLive = useCallback(async () => {
     setLoadingLive(true);
     try {
-      const list = await listLiveMembers(selectedRepo || "default");
-      setLiveMembers(list);
+      setLiveMembers(await listLiveMembers(selectedRepo || "default"));
     } catch {
       setLiveMembers([]);
     } finally {
@@ -68,6 +67,7 @@ export function MembershipsPanel({
       });
       setDeviceId("");
       setDeviceName("");
+      setPeerUrl("");
     } finally {
       setBusy(false);
     }
@@ -78,15 +78,10 @@ export function MembershipsPanel({
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <CardTitle className="flex items-center gap-1.5">
-                <Shield className="h-3.5 w-3.5 text-primary" />
-                Live Coordinator Memberships
-              </CardTitle>
-              <CardDescription>
-                Devices enrolled on this coordinator (via invite keys or local config).
-              </CardDescription>
-            </div>
+            <CardTitle className="flex items-center gap-1.5">
+              <Shield className="h-3.5 w-3.5 text-primary" />
+              Devices
+            </CardTitle>
             <div className="flex items-center gap-1.5">
               <select
                 value={selectedRepo}
@@ -108,9 +103,7 @@ export function MembershipsPanel({
         </CardHeader>
         <CardContent className="space-y-2">
           {liveMembers.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
-              No live devices returned for <span className="font-mono">{selectedRepo}</span> yet.
-            </p>
+            <p className="text-[11px] text-muted-foreground">No devices enrolled.</p>
           ) : (
             liveMembers.map((m) => (
               <div
@@ -120,32 +113,25 @@ export function MembershipsPanel({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-xs font-medium">{m.deviceName || m.id}</span>
-                    <Badge variant="outline" className="font-mono">
-                      {m.id}
-                    </Badge>
                     <Badge variant={m.revoked ? "destructive" : "success"}>
                       {m.revoked ? "revoked" : m.role}
                     </Badge>
                   </div>
                   <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
                     {m.principal || "member"}
-                    {m.hostId ? ` · ${m.hostId}` : ""}
-                    {m.peer ? ` · ${m.peer}` : " · on-demand client"}
+                    {m.peer ? ` · ${m.peer}` : ""}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await updateLiveMember(selectedRepo, m.id, undefined, !m.revoked);
-                      await refreshLive();
-                    }}
-                    title={m.revoked ? "Restore access" : "Revoke access"}
-                  >
-                    {m.revoked ? <UserCheck className="h-3 w-3" /> : <UserX className="h-3 w-3" />}
-                  </Button>
-                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    await updateLiveMember(selectedRepo, m.id, undefined, !m.revoked);
+                    await refreshLive();
+                  }}
+                >
+                  {m.revoked ? <UserCheck className="h-3 w-3" /> : <UserX className="h-3 w-3" />}
+                </Button>
               </div>
             ))
           )}
@@ -154,44 +140,30 @@ export function MembershipsPanel({
 
       <Card>
         <CardHeader>
-          <CardTitle>Local Directory &amp; Device Notes</CardTitle>
-          <CardDescription>Track local device profiles and peer endpoints.</CardDescription>
+          <CardTitle>Add Device</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
           {memberships.map((member) => (
             <div
               key={member.id}
-              className="flex items-center justify-between gap-2 rounded-md border bg-background/40 p-2.5"
+              className="flex items-center justify-between gap-2 rounded-md border bg-background/40 p-2"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate text-xs font-medium">{member.deviceName}</span>
-                  <Badge variant="outline" className="font-mono">
-                    {member.id}
-                  </Badge>
-                  <Badge variant={member.status === "revoked" ? "destructive" : "secondary"}>
-                    {member.role}
-                  </Badge>
+                  <Badge variant="secondary">{member.role}</Badge>
                 </div>
-                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
-                  {member.principal}
-                  {member.peerUrl ? ` · ${member.peerUrl}` : ""}
-                </p>
+                <p className="truncate text-[10px] text-muted-foreground">{member.principal}</p>
               </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => onRemove(member.id)}
-                title="Remove entry"
-              >
+              <Button size="sm" variant="ghost" onClick={() => onRemove(member.id)}>
                 <Trash2 className="h-3 w-3 text-muted-foreground hover:text-destructive" />
               </Button>
             </div>
           ))}
 
-          <form onSubmit={handleAdd} className="grid grid-cols-2 gap-2 pt-2">
+          <form onSubmit={handleAdd} className="grid grid-cols-2 gap-2 pt-1">
             <div className="space-y-1">
-              <Label htmlFor="member-id">Device ID</Label>
+              <Label htmlFor="member-id">ID</Label>
               <Input
                 id="member-id"
                 placeholder="studio-mac"
@@ -200,16 +172,15 @@ export function MembershipsPanel({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="member-principal">Principal</Label>
+              <Label htmlFor="member-principal">User</Label>
               <Input
                 id="member-principal"
-                placeholder="cyberpwn"
                 value={principal}
                 onChange={(e) => setPrincipal(e.target.value)}
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="member-name">Display Name</Label>
+              <Label htmlFor="member-name">Name</Label>
               <Input
                 id="member-name"
                 placeholder="Mac Studio"
@@ -218,33 +189,22 @@ export function MembershipsPanel({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="member-role">Permission</Label>
+              <Label htmlFor="member-role">Role</Label>
               <select
                 id="member-role"
                 value={role}
                 onChange={(e) => setRole(e.target.value as MemberRole)}
-                className="flex h-8 w-full rounded-md border border-input bg-background/60 px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="flex h-8 w-full rounded-md border border-input bg-background/60 px-2 text-xs"
               >
-                <option value="read">Read (On-Demand)</option>
-                <option value="write">Write (Peer Sync)</option>
+                <option value="read">Read</option>
+                <option value="write">Write</option>
                 <option value="admin">Admin</option>
               </select>
             </div>
-            {role !== "read" && (
-              <div className="col-span-2 space-y-1">
-                <Label htmlFor="member-peer">Peer Endpoint</Label>
-                <Input
-                  id="member-peer"
-                  placeholder="http://127.0.0.1:8103"
-                  value={peerUrl}
-                  onChange={(e) => setPeerUrl(e.target.value)}
-                />
-              </div>
-            )}
             <div className="col-span-2 pt-1">
               <Button type="submit" size="sm" disabled={busy || !deviceId.trim()} className="w-full">
                 <Plus className="h-3.5 w-3.5" />
-                Add Local Profile
+                Add
               </Button>
             </div>
           </form>
