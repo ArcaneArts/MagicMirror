@@ -438,7 +438,15 @@ pub fn sanitize_id(raw: &str) -> String {
     }
 }
 
-/// Register a macOS File Provider domain via the signed Swift `Magic Mirror.app` if installed.
+enum MacosFpHost {
+    /// Unified single-app bundle with embedded Swift CLI helper (`Contents/MacOS/mirror-fp-helper`).
+    UnifiedHelper(PathBuf),
+    /// Standalone Swift `Magic Mirror.app` (`Contents/MacOS/Magic Mirror`).
+    LegacyApp(PathBuf),
+}
+
+/// Register a macOS File Provider domain via the unified bundle's `mirror-fp-helper`
+/// or the standalone signed Swift `Magic Mirror.app` if installed.
 /// Returns `(domain_uuid, mounted_cloud_storage_path)`.
 pub fn register_macos_finder_domain(
     server: &str,
@@ -447,7 +455,7 @@ pub fn register_macos_finder_domain(
     label: &str,
     writable: bool,
 ) -> Result<(String, String)> {
-    let app = find_macos_fp_app()?;
+    let host = find_macos_fp_host()?;
     let domain_uuid = uuid_v4_like();
     let cfg = serde_json::json!({
         "server": server,
@@ -465,34 +473,66 @@ pub fn register_macos_finder_domain(
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600));
     }
-    let output = std::process::Command::new("open")
-        .args([
-            "-g",
-            "-j",
-            "-n",
-            "-W",
-            "-a",
-            &app.to_string_lossy(),
-            "--args",
-            "--qa",
-            "register",
-            &domain_uuid,
-            &cfg_path.to_string_lossy(),
-            label,
-        ])
-        .output()?;
-    let _ = std::fs::remove_file(&cfg_path);
+
+    let (output, root_out) = match host {
+        MacosFpHost::UnifiedHelper(helper) => {
+            let output = std::process::Command::new(&helper)
+                .args([
+                    "--qa",
+                    "register",
+                    &domain_uuid,
+                    &cfg_path.to_string_lossy(),
+                    label,
+                ])
+                .output()?;
+            let _ = std::fs::remove_file(&cfg_path);
+            let root = if output.status.success() {
+                std::process::Command::new(&helper)
+                    .args(["--qa", "root", &domain_uuid])
+                    .output()
+                    .ok()
+            } else {
+                None
+            };
+            (output, root)
+        }
+        MacosFpHost::LegacyApp(app) => {
+            let output = std::process::Command::new("open")
+                .args([
+                    "-g",
+                    "-j",
+                    "-n",
+                    "-W",
+                    "-a",
+                    &app.to_string_lossy(),
+                    "--args",
+                    "--qa",
+                    "register",
+                    &domain_uuid,
+                    &cfg_path.to_string_lossy(),
+                    label,
+                ])
+                .output()?;
+            let _ = std::fs::remove_file(&cfg_path);
+            let root = if output.status.success() {
+                std::process::Command::new(app.join("Contents/MacOS/Magic Mirror"))
+                    .args(["--qa", "root", &domain_uuid])
+                    .output()
+                    .ok()
+            } else {
+                None
+            };
+            (output, root)
+        }
+    };
+
     if !output.status.success() {
         bail!(
             "File Provider registration failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let root_out = std::process::Command::new(app.join("Contents/MacOS/Magic Mirror"))
-        .args(["--qa", "root", &domain_uuid])
-        .output();
     let mount_path = root_out
-        .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
@@ -503,27 +543,41 @@ pub fn unregister_macos_finder_domain(domain_uuid: &str) {
     if domain_uuid.is_empty() {
         return;
     }
-    if let Ok(app) = find_macos_fp_app() {
-        let _ = std::process::Command::new(app.join("Contents/MacOS/Magic Mirror"))
+    if let Ok(host) = find_macos_fp_host() {
+        let bin = match host {
+            MacosFpHost::UnifiedHelper(helper) => helper,
+            MacosFpHost::LegacyApp(app) => app.join("Contents/MacOS/Magic Mirror"),
+        };
+        let _ = std::process::Command::new(bin)
             .args(["--qa", "remove", domain_uuid])
             .output();
     }
 }
 
-fn find_macos_fp_app() -> Result<PathBuf> {
-    let candidates = [
-        dirs::home_dir().map(|h| h.join("Applications/Magic Mirror.app")),
-        Some(PathBuf::from("/Applications/Magic Mirror.app")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.join("Contents/MacOS/Magic Mirror").is_file())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Signed Magic Mirror.app File Provider host not found in ~/Applications or /Applications."
-            )
-        })
+fn find_macos_fp_host() -> Result<MacosFpHost> {
+    let mut bundle_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(cur) = crate::macos_setup::current_app_bundle() {
+        bundle_candidates.push(cur);
+    }
+    if let Some(home) = dirs::home_dir() {
+        bundle_candidates.push(home.join("Applications/Magic Mirror.app"));
+    }
+    bundle_candidates.push(PathBuf::from("/Applications/Magic Mirror.app"));
+
+    for app in &bundle_candidates {
+        let helper = app.join("Contents/MacOS/mirror-fp-helper");
+        if helper.is_file() {
+            return Ok(MacosFpHost::UnifiedHelper(helper));
+        }
+    }
+    for app in &bundle_candidates {
+        if app.join("Contents/MacOS/Magic Mirror").is_file() {
+            return Ok(MacosFpHost::LegacyApp(app.clone()));
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Signed Magic Mirror.app File Provider host not found in ~/Applications or /Applications."
+    ))
 }
 
 pub fn link_empty_dir_to_mount(folder: &str, mount_path: &str) {

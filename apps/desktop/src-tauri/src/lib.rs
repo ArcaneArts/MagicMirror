@@ -1,3 +1,4 @@
+pub mod macos_setup;
 pub mod state;
 pub mod worker;
 
@@ -603,6 +604,32 @@ async fn discover_lan_peers() -> Result<Vec<LanBeacon>, String> {
 }
 
 #[tauri::command]
+async fn get_extension_health() -> Result<macos_setup::ExtensionHealth, String> {
+    tokio::task::spawn_blocking(macos_setup::check_extension_health)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn setup_macos_extensions(
+    app: State<'_, AppState>,
+) -> Result<macos_setup::ExtensionHealth, String> {
+    let health = tokio::task::spawn_blocking(macos_setup::setup_extensions)
+        .await
+        .map_err(|e| e.to_string())?;
+    let state = app.store.lock().map_err(|e| e.to_string())?.state();
+    app.sync_bridge(&state);
+    Ok(health)
+}
+
+#[tauri::command]
+async fn open_extension_settings() -> Result<(), String> {
+    tokio::task::spawn_blocking(macos_setup::open_extension_settings)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn pick_folder() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -828,6 +855,9 @@ pub fn run() {
             let start_minimized = initial_state.settings.start_minimized_to_tray;
             let state_for_bridge = initial_state.clone();
             tauri::async_runtime::spawn(async move {
+                // Ensure macOS Finder Sync & File Provider extensions and App Group dir are ready.
+                let _ = tokio::task::spawn_blocking(macos_setup::setup_extensions).await;
+
                 // Bind loopback Tray IPC server for Finder Sync right-click actions.
                 if let Ok(listener) = TcpListener::bind("127.0.0.1:0").await {
                     if let Ok(addr) = listener.local_addr() {
@@ -880,7 +910,10 @@ pub fn run() {
             list_live_members,
             update_live_member,
             discover_lan_peers,
-            pick_folder
+            pick_folder,
+            get_extension_health,
+            setup_macos_extensions,
+            open_extension_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Magic Mirror desktop application");
