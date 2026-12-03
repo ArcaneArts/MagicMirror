@@ -8,9 +8,30 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+/// Content-addressed local chunk storage abstraction.
+pub trait ChunkStore: Send + Sync {
+    fn contains(&self, digest: &Digest) -> bool;
+    fn read(&self, digest: &Digest) -> Result<Vec<u8>>;
+    fn write(&self, bytes: &[u8]) -> Result<Digest>;
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalStore {
     pub directory: PathBuf,
+}
+
+impl ChunkStore for LocalStore {
+    fn contains(&self, digest: &Digest) -> bool {
+        self.contains(digest)
+    }
+
+    fn read(&self, digest: &Digest) -> Result<Vec<u8>> {
+        self.read(digest)
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<Digest> {
+        self.write(bytes)
+    }
 }
 
 impl LocalStore {
@@ -31,22 +52,21 @@ impl LocalStore {
         Ok(bytes)
     }
 
+    pub fn contains(&self, digest: &Digest) -> bool {
+        digest.valid() && self.directory.join(digest.as_str()).is_file()
+    }
+
     pub fn write(&self, bytes: &[u8]) -> Result<Digest> {
         let digest = hash_bytes(bytes);
         let destination = self.directory.join(digest.as_str());
-        fs::create_dir_all(&self.directory)?;
-        let _ = fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700));
-        match self.read(&digest) {
-            Ok(_) => return Ok(digest),
-            Err(e) => {
-                if let Some(io_err) = e.downcast_ref::<io::Error>() {
-                    if io_err.kind() != io::ErrorKind::NotFound {
-                        return Err(e);
-                    }
-                } else {
-                    return Err(e);
-                }
-            }
+        if !self.directory.is_dir() {
+            fs::create_dir_all(&self.directory)?;
+            let _ = fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700));
+        }
+        if destination.is_file() {
+            // Verify pre-existing object so silent on-disk corruption is never reused.
+            let _ = self.read(&digest)?;
+            return Ok(digest);
         }
         let mut temp = tempfile::Builder::new()
             .prefix(".object-")
@@ -54,13 +74,16 @@ impl LocalStore {
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
         let temp_path = temp.into_temp_path();
-        match fs::hard_link(&temp_path, &destination) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        let linked_new = match fs::hard_link(&temp_path, &destination) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e.into()),
-        }
+        };
         drop(temp_path);
-        let _ = self.read(&digest)?;
+        if !linked_new {
+            // Another writer raced us; verify the winning object's digest.
+            let _ = self.read(&digest)?;
+        }
         sync_directory(&self.directory)?;
         Ok(digest)
     }

@@ -42,10 +42,21 @@ impl MultiRetainedStore {
 #[async_trait]
 impl RetainedStore for MultiRetainedStore {
     async fn put(&self, digest: &Digest, data: &[u8]) -> Result<ObjectVersion> {
-        let mut versions = BTreeMap::new();
+        let mut set = tokio::task::JoinSet::new();
         for (name, store) in &self.backends {
-            let ver = store.put(digest, data).await?;
-            versions.insert(name.clone(), ver.version);
+            let name = name.clone();
+            let store = Arc::clone(store);
+            let digest = digest.clone();
+            let payload = data.to_vec();
+            set.spawn(async move {
+                let ver = store.put(&digest, &payload).await?;
+                Ok::<(String, String), anyhow::Error>((name, ver.version))
+            });
+        }
+        let mut versions = BTreeMap::new();
+        while let Some(res) = set.join_next().await {
+            let (name, ver) = res??;
+            versions.insert(name, ver);
         }
         Ok(ObjectVersion {
             version: Self::encode_versions(&versions),
@@ -71,13 +82,20 @@ impl RetainedStore for MultiRetainedStore {
 
     async fn verify(&self, digest: &Digest, version: &ObjectVersion) -> Result<()> {
         let parsed = Self::parse_versions(&version.version);
+        let mut set = tokio::task::JoinSet::new();
         for (name, store) in &self.backends {
             let Some(ver) = parsed.get(name) else {
                 bail!("missing version for backend {}", name);
             };
-            store
-                .verify(digest, &ObjectVersion { version: ver.clone() })
-                .await?;
+            let store = Arc::clone(store);
+            let digest = digest.clone();
+            let ov = ObjectVersion {
+                version: ver.clone(),
+            };
+            set.spawn(async move { store.verify(&digest, &ov).await });
+        }
+        while let Some(res) = set.join_next().await {
+            res??;
         }
         Ok(())
     }

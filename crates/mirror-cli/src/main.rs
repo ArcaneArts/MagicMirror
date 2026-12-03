@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use mirror_core::agent::{materialize_for_repo, Agent};
+use mirror_core::api::CoordinatorClient;
 use mirror_core::coordinator::{Coordinator, DEFAULT_REPO_ID};
 use mirror_core::discovery::{run_beacon, scan_lan};
 use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
@@ -8,8 +9,7 @@ use mirror_core::http_util::{
     detect_lan_ip, local_host_id, valid_endpoint_url, valid_loopback_url, Client, Device,
 };
 use mirror_core::model::{
-    CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest, Entry, InviteToken,
-    JoinRequest, JoinResponse, MemberView, RepoActivity, RepoConfig, Snapshot,
+    CreateInviteRequest, CreateRepoRequest, Digest, InviteToken, JoinRequest,
 };
 use mirror_core::s3::{s3_eligible_for_external_placement, S3Store};
 use mirror_core::storage::MultiRetainedStore;
@@ -154,6 +154,32 @@ enum Commands {
     Discover {
         #[arg(long, default_value_t = 3)]
         timeout: u64,
+    },
+    Health {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+    },
+    Invites {
+        #[command(subcommand)]
+        action: InviteCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum InviteCommands {
+    List {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
+    },
+    Revoke {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
+        #[arg(long)]
+        code: String,
     },
 }
 
@@ -341,8 +367,8 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Commands::Status { server, repo } => {
-            let client = build_client(&server)?;
-            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
+            let api = build_api_client(&server)?;
+            let snapshot = api.repo(&repo).snapshot().await?;
             println!("{}", serde_json::to_string(&snapshot)?);
             Ok(())
         }
@@ -352,18 +378,18 @@ async fn run() -> Result<()> {
             path,
             revision,
         } => {
-            let client = build_client(&server)?;
+            let api = build_api_client(&server)?;
             if !revision.is_empty() {
-                return show_protection(&client, &repo, &revision).await;
+                return show_protection(&api, &repo, &revision).await;
             }
-            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
+            let snapshot = api.repo(&repo).snapshot().await?;
             let Some(entry) = snapshot.entries.get(&path) else {
                 bail!("no current file at that path");
             };
             if entry.manifest.is_none() {
                 bail!("no current file at that path");
             }
-            show_protection(&client, &repo, &entry.revision).await
+            show_protection(&api, &repo, &entry.revision).await
         }
         Commands::Fetch {
             server,
@@ -372,8 +398,8 @@ async fn run() -> Result<()> {
             out,
             state,
         } => {
-            let client = build_client(&server)?;
-            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
+            let api = build_api_client(&server)?;
+            let snapshot = api.repo(&repo).snapshot().await?;
             let Some(entry) = snapshot.entries.get(&path) else {
                 bail!("no current file at that path");
             };
@@ -384,7 +410,7 @@ async fn run() -> Result<()> {
             let _ = fs::set_permissions(&state, fs::Permissions::from_mode(0o700));
             let mut file = materialize_for_repo(
                 &repo,
-                &client,
+                api.raw(),
                 &LocalStore::new(state.join("chunks")),
                 &state,
                 entry,
@@ -394,8 +420,8 @@ async fn run() -> Result<()> {
         }
         Commands::Repo { action } => match action {
             RepoCommands::List { server } => {
-                let client = build_client(&server)?;
-                let repos: Vec<RepoConfig> = client.get_json("/v1/repos").await?;
+                let api = build_api_client(&server)?;
+                let repos = api.list_repos().await?;
                 println!("{}", serde_json::to_string_pretty(&repos)?);
                 Ok(())
             }
@@ -405,16 +431,13 @@ async fn run() -> Result<()> {
                 name,
                 min_copies,
             } => {
-                let client = build_client(&server)?;
-                let created: RepoConfig = client
-                    .post_json(
-                        "/v1/repos",
-                        &CreateRepoRequest {
-                            id,
-                            name,
-                            min_independent_copies: min_copies.max(1),
-                        },
-                    )
+                let api = build_api_client(&server)?;
+                let created = api
+                    .create_repo(&CreateRepoRequest {
+                        id,
+                        name,
+                        min_independent_copies: min_copies.max(1),
+                    })
                     .await?;
                 println!("{}", serde_json::to_string_pretty(&created)?);
                 Ok(())
@@ -428,17 +451,15 @@ async fn run() -> Result<()> {
             max_uses,
             advertise,
         } => {
-            let client = build_client(&server)?;
-            let resp: CreateInviteResponse = client
-                .post_json(
-                    &format!("/v1/repos/{}/invites", repo),
-                    &CreateInviteRequest {
-                        role,
-                        ttl_seconds: ttl,
-                        max_uses,
-                        advertise_server: advertise,
-                    },
-                )
+            let api = build_api_client(&server)?;
+            let resp = api
+                .repo(&repo)
+                .create_invite(&CreateInviteRequest {
+                    role,
+                    ttl_seconds: ttl,
+                    max_uses,
+                    advertise_server: advertise,
+                })
                 .await?;
             println!("{}", resp.key);
             Ok(())
@@ -451,36 +472,29 @@ async fn run() -> Result<()> {
             peer,
         } => {
             let token = InviteToken::decode(&key)?;
-            let resp: JoinResponse = Client::new(&token.server, "")
-                .post_json(
-                    "/v1/join",
-                    &JoinRequest {
-                        invite_code: token.invite_code,
-                        repo_id: token.repo_id,
-                        device_id,
-                        device_name: name,
-                        principal,
-                        host_id: local_host_id(),
-                        peer_url: peer,
-                    },
-                )
+            let resp = CoordinatorClient::new(&token.server, "")
+                .join(&JoinRequest {
+                    invite_code: token.invite_code,
+                    repo_id: token.repo_id,
+                    device_id,
+                    device_name: name,
+                    principal,
+                    host_id: local_host_id(),
+                    peer_url: peer,
+                })
                 .await?;
             println!("{}", serde_json::to_string_pretty(&resp)?);
             Ok(())
         }
         Commands::Members { server, repo } => {
-            let client = build_client(&server)?;
-            let members: Vec<MemberView> = client
-                .get_json(&format!("/v1/repos/{}/members", repo))
-                .await?;
+            let api = build_api_client(&server)?;
+            let members = api.repo(&repo).list_members().await?;
             println!("{}", serde_json::to_string_pretty(&members)?);
             Ok(())
         }
         Commands::Activity { server, repo } => {
-            let client = build_client(&server)?;
-            let activity: RepoActivity = client
-                .get_json(&format!("/v1/repos/{}/activity", repo))
-                .await?;
+            let api = build_api_client(&server)?;
+            let activity = api.repo(&repo).activity().await?;
             println!("{}", serde_json::to_string_pretty(&activity)?);
             Ok(())
         }
@@ -489,34 +503,46 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&peers)?);
             Ok(())
         }
+        Commands::Health { server } => {
+            if !valid_endpoint_url(&server) {
+                bail!("invalid coordinator URL");
+            }
+            let health = CoordinatorClient::new(&server, "").health().await?;
+            println!("{}", serde_json::to_string_pretty(&health)?);
+            Ok(())
+        }
+        Commands::Invites { action } => match action {
+            InviteCommands::List { server, repo } => {
+                let api = build_api_client(&server)?;
+                let invites = api.repo(&repo).list_invites().await?;
+                println!("{}", serde_json::to_string_pretty(&invites)?);
+                Ok(())
+            }
+            InviteCommands::Revoke { server, repo, code } => {
+                let api = build_api_client(&server)?;
+                api.repo(&repo).revoke_invite(&code).await?;
+                println!("revoked {}", code);
+                Ok(())
+            }
+        },
     }
 }
 
-fn repo_route(repo: &str, suffix: &str) -> String {
-    if repo == DEFAULT_REPO_ID {
-        format!("/v1/{}", suffix)
-    } else {
-        format!("/v1/repos/{}/{}", repo, suffix)
-    }
-}
-
-fn build_client(server: &str) -> Result<Client> {
+fn build_api_client(server: &str) -> Result<CoordinatorClient> {
     if !valid_endpoint_url(server) {
         bail!("invalid coordinator URL");
     }
-    Ok(Client::new(
+    Ok(CoordinatorClient::new(
         server,
         std::env::var("MIRROR_DEVICE_SECRET").unwrap_or_default(),
     ))
 }
 
-async fn show_protection(client: &Client, repo: &str, revision: &str) -> Result<()> {
+async fn show_protection(api: &CoordinatorClient, repo: &str, revision: &str) -> Result<()> {
     if !Digest(revision.to_string()).valid() {
         bail!("invalid revision");
     }
-    let entry: Entry = client
-        .get_json(&repo_route(repo, &format!("protection/{}", revision)))
-        .await?;
+    let entry = api.repo(repo).verify_protection(revision).await?;
     println!("{}", serde_json::to_string(&entry)?);
     Ok(())
 }

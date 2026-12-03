@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod api;
 pub mod apply;
 pub mod coordinator;
 pub mod discovery;

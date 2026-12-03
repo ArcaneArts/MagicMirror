@@ -387,6 +387,32 @@ pub struct MaterializeReport {
     pub unavailable: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub protocol_version: u32,
+    pub uptime_seconds: u64,
+    pub repo_count: usize,
+    pub cloud_configured: bool,
+    pub cloud_external: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRepoRequest {
+    pub name: Option<String>,
+    pub min_independent_copies: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoHistoryResponse {
+    pub repo_id: String,
+    pub sequence: u64,
+    pub entries: Vec<Entry>,
+}
+
 pub fn valid_repo_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48

@@ -3,9 +3,49 @@ use anyhow::{bail, Result};
 use axum::http::HeaderMap;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::net::{IpAddr, UdpSocket};
+use std::sync::OnceLock;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use thiserror::Error;
 use url::Url;
+
+#[derive(Debug, Error)]
+pub enum ApiError {
+    #[error("{method} {route}: HTTP {status}: {body}")]
+    Http {
+        method: &'static str,
+        route: String,
+        status: u16,
+        body: String,
+    },
+    #[error("transport error: {0}")]
+    Transport(#[from] reqwest::Error),
+    #[error("json decode error: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("integrity error: {0}")]
+    Integrity(String),
+}
+
+impl ApiError {
+    pub fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    pub fn is_not_found(&self) -> bool {
+        self.status_code() == Some(404)
+    }
+
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self.status_code(), Some(401 | 403))
+    }
+
+    pub fn is_conflict(&self) -> bool {
+        self.status_code() == Some(409)
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Device {
@@ -61,12 +101,19 @@ pub struct Client {
     http: reqwest::Client,
 }
 
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+pub fn shared_http_client() -> reqwest::Client {
+    SHARED_HTTP_CLIENT.get_or_init(build_http_client).clone()
+}
+
 pub fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(16)
         .build()
         .expect("http client")
 }
@@ -76,24 +123,60 @@ impl Client {
         Self {
             url: url.into().trim_end_matches('/').to_string(),
             secret: secret.into(),
-            http: build_http_client(),
+            http: shared_http_client(),
+        }
+    }
+
+    pub fn with_http_client(
+        url: impl Into<String>,
+        secret: impl Into<String>,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            url: url.into().trim_end_matches('/').to_string(),
+            secret: secret.into(),
+            http,
         }
     }
 
     pub async fn get_json<R: DeserializeOwned>(&self, route: &str) -> Result<R> {
-        let resp = self
-            .http
-            .get(format!("{}{}", self.url, route))
-            .header("Authorization", format!("Bearer {}", self.secret))
-            .send()
-            .await?;
+        let mut req = self.http.get(format!("{}{}", self.url, route));
+        if !self.secret.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.secret));
+        }
+        let resp = req.send().await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!("GET {}: HTTP {}: {}", route, status.as_u16(), reason.trim());
+            return Err(ApiError::Http {
+                method: "GET",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
         }
         Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub async fn get_bytes(&self, route: &str) -> Result<Vec<u8>> {
+        let mut req = self.http.get(format!("{}{}", self.url, route));
+        if !self.secret.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.secret));
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            return Err(ApiError::Http {
+                method: "GET",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
+        }
+        Ok(bytes.to_vec())
     }
 
     pub async fn post_json<B: Serialize, R: DeserializeOwned>(
@@ -109,8 +192,13 @@ impl Client {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!("POST {}: HTTP {}: {}", route, status.as_u16(), reason.trim());
+            return Err(ApiError::Http {
+                method: "POST",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
@@ -130,13 +218,13 @@ impl Client {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!(
-                "PATCH {}: HTTP {}: {}",
-                route,
-                status.as_u16(),
-                reason.trim()
-            );
+            return Err(ApiError::Http {
+                method: "PATCH",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
@@ -151,13 +239,13 @@ impl Client {
         let status = resp.status();
         if !status.is_success() {
             let bytes = resp.bytes().await.unwrap_or_default();
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!(
-                "DELETE {}: HTTP {}: {}",
-                route,
-                status.as_u16(),
-                reason.trim()
-            );
+            return Err(ApiError::Http {
+                method: "DELETE",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
         }
         Ok(())
     }
@@ -174,32 +262,21 @@ impl Client {
         let status = resp.status();
         if !status.is_success() {
             let bytes = resp.bytes().await.unwrap_or_default();
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!(
-                "POST {}: HTTP {}: {}",
-                route,
-                status.as_u16(),
-                reason.trim()
-            );
+            return Err(ApiError::Http {
+                method: "POST",
+                route: route.to_string(),
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).trim().to_string(),
+            }
+            .into());
         }
         Ok(())
     }
 
     pub async fn get_object(&self, route: &str, chunk: &Chunk) -> Result<Vec<u8>> {
-        let resp = self
-            .http
-            .get(format!("{}{}", self.url, route))
-            .header("Authorization", format!("Bearer {}", self.secret))
-            .send()
-            .await?;
-        let status = resp.status();
-        let bytes = resp.bytes().await?;
-        if !status.is_success() {
-            let reason = String::from_utf8_lossy(&bytes);
-            bail!("GET {}: HTTP {}: {}", route, status.as_u16(), reason.trim());
-        }
+        let bytes = self.get_bytes(route).await?;
         verify_chunk_bytes(&bytes, chunk)?;
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 }
 

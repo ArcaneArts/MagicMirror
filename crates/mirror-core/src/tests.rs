@@ -1124,3 +1124,122 @@ async fn test_disconnected_local_indexing_reconnect_and_materialize_all() {
         b"indexed while disconnected"
     );
 }
+
+#[tokio::test]
+async fn test_coordinator_client_and_extended_management_apis() {
+    use crate::api::CoordinatorClient;
+    use crate::http_util::{ApiError, Device};
+    use crate::model::{CreateInviteRequest, CreateRepoRequest, UpdateRepoRequest};
+    use crate::store::ChunkStore;
+
+    let tmp = TempDir::new().unwrap();
+    let admin_secret = "a".repeat(32);
+    let peer_secret = "p".repeat(32);
+    let coord = Coordinator::open_sqlite(
+        tmp.path().join("coord.sqlite"),
+        tmp.path().join("staging"),
+        vec![Device {
+            id: "admin".into(),
+            secret: admin_secret.clone(),
+            peer: String::new(),
+            write: true,
+            principal: "owner".into(),
+            device_name: "Studio".into(),
+            host_id: "host-admin".into(),
+            role: "admin".into(),
+            revoked: false,
+            repos: vec![],
+        }],
+        peer_secret,
+        None,
+        false,
+        "http://127.0.0.1:8100".into(),
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = coord.clone().router();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    // Unauthenticated health endpoint works and reports protocol version + repo count.
+    let anon = CoordinatorClient::new(&base_url, "");
+    let health = anon.health().await.unwrap();
+    assert_eq!(health.status, "ok");
+    assert_eq!(health.protocol_version, 1);
+    assert_eq!(health.repo_count, 1);
+    assert!(!health.cloud_configured);
+
+    // Authenticated repo CRUD + floor enforcement.
+    let api = CoordinatorClient::new(&base_url, &admin_secret);
+    let created = api
+        .create_repo(&CreateRepoRequest {
+            id: "assets".into(),
+            name: "Design Assets".into(),
+            min_independent_copies: 2,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.id, "assets");
+    assert_eq!(created.min_independent_copies, 2);
+
+    let fetched = api.get_repo("assets").await.unwrap();
+    assert_eq!(fetched.name, "Design Assets");
+
+    let updated = api
+        .update_repo(
+            "assets",
+            &UpdateRepoRequest {
+                name: Some("Brand Assets".into()),
+                min_independent_copies: Some(0), // Must clamp to safety floor >= 1.
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.name, "Brand Assets");
+    assert_eq!(updated.min_independent_copies, 1);
+
+    // Invite lifecycle: create -> list -> revoke -> verify gone.
+    let invite = api
+        .repo("assets")
+        .create_invite(&CreateInviteRequest {
+            role: "read".into(),
+            ttl_seconds: 3600,
+            max_uses: 5,
+            advertise_server: base_url.clone(),
+        })
+        .await
+        .unwrap();
+    let active = api.repo("assets").list_invites().await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].code, invite.invite.code);
+
+    api.repo("assets")
+        .revoke_invite(&invite.invite.code)
+        .await
+        .unwrap();
+    assert!(api.repo("assets").list_invites().await.unwrap().is_empty());
+
+    // Revoking again yields structured ApiError with 404 status.
+    let err = api
+        .repo("assets")
+        .revoke_invite(&invite.invite.code)
+        .await
+        .unwrap_err();
+    let api_err = err.downcast_ref::<ApiError>().expect("ApiError");
+    assert!(api_err.is_not_found());
+
+    // History endpoint returns empty history cleanly before commits.
+    let hist = api.repo("assets").history(None).await.unwrap();
+    assert_eq!(hist.repo_id, "assets");
+    assert!(hist.entries.is_empty());
+
+    // ChunkStore trait check.
+    let store = LocalStore::new(tmp.path().join("chunks"));
+    let d = store.write(b"hello chunk").unwrap();
+    assert!(ChunkStore::contains(&store, &d));
+    assert_eq!(ChunkStore::read(&store, &d).unwrap(), b"hello chunk");
+}

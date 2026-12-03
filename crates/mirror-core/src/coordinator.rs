@@ -5,9 +5,9 @@ use crate::http_util::{
 use crate::model::{
     hash_bytes, valid_path, valid_repo_id, validate_proposal, ActivityEvent, AnnounceRequest,
     Change, Chunk, CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest, Entry,
-    InviteRecord, InviteToken, JoinRequest, JoinResponse, MemberView, ObjectVersion,
-    PeerPlacement, Proposal, RepoActivity, RepoAvailability, RepoConfig, RevisionAvailability,
-    Snapshot, UpdateMemberRequest,
+    HealthResponse, InviteRecord, InviteToken, JoinRequest, JoinResponse, MemberView,
+    ObjectVersion, PeerPlacement, Proposal, RepoActivity, RepoAvailability, RepoConfig,
+    RepoHistoryResponse, RevisionAvailability, Snapshot, UpdateMemberRequest, UpdateRepoRequest,
 };
 use crate::store::{LocalStore, RetainedStore};
 use anyhow::{bail, Result};
@@ -109,6 +109,7 @@ enum CoordinatorDb {
 }
 
 struct Telemetry {
+    started_at: i64,
     bytes_served: AtomicU64,
     last_seen: StdMutex<HashMap<String, i64>>,
     events: StdMutex<HashMap<String, VecDeque<ActivityEvent>>>,
@@ -117,6 +118,7 @@ struct Telemetry {
 impl Telemetry {
     fn new() -> Self {
         Self {
+            started_at: Utc::now().timestamp(),
             bytes_served: AtomicU64::new(0),
             last_seen: StdMutex::new(HashMap::new()),
             events: StdMutex::new(HashMap::new()),
@@ -469,9 +471,14 @@ impl Coordinator {
             .route("/v1/objects/{revision}/{digest}", get(handle_default_object))
             .route("/v1/protection/{revision}", get(handle_default_protection))
             .route("/v1/protection-match", get(handle_default_protection_match))
-            // Multi-repo + Resilio-style invite & management routes
+            // Health & multi-repo + Resilio-style invite & management routes
+            .route("/v1/health", get(handle_health))
             .route("/v1/join", post(handle_join))
             .route("/v1/repos", get(handle_list_repos).post(handle_create_repo))
+            .route(
+                "/v1/repos/{repo_id}",
+                get(handle_get_repo).patch(handle_update_repo),
+            )
             .route("/v1/repos/{repo_id}/snapshot", get(handle_repo_snapshot))
             .route(
                 "/v1/repos/{repo_id}/projection",
@@ -507,13 +514,21 @@ impl Coordinator {
                 "/v1/repos/{repo_id}/availability",
                 get(handle_repo_availability),
             )
-            .route("/v1/repos/{repo_id}/invites", post(handle_repo_invite))
+            .route(
+                "/v1/repos/{repo_id}/invites",
+                get(handle_list_repo_invites).post(handle_repo_invite),
+            )
+            .route(
+                "/v1/repos/{repo_id}/invites/{code}",
+                axum::routing::delete(handle_revoke_repo_invite),
+            )
             .route("/v1/repos/{repo_id}/members", get(handle_repo_members))
             .route(
                 "/v1/repos/{repo_id}/members/{device_id}",
                 patch(handle_repo_update_member).delete(handle_repo_delete_member),
             )
             .route("/v1/repos/{repo_id}/activity", get(handle_repo_activity))
+            .route("/v1/repos/{repo_id}/history", get(handle_repo_history))
             .layer(DefaultBodyLimit::max(32 << 20))
             .with_state(self)
     }
@@ -1944,4 +1959,169 @@ async fn handle_repo_activity(
         recent: coord.telemetry.recent_events(&repo_id),
     };
     Json(activity).into_response()
+}
+
+async fn handle_health(State(coord): State<Arc<Coordinator>>) -> Response {
+    let repo_count = coord
+        .read_cluster()
+        .await
+        .map(|c| c.repos.len())
+        .unwrap_or(0);
+    let uptime = (Utc::now().timestamp() - coord.telemetry.started_at).max(0) as u64;
+    Json(HealthResponse {
+        status: "ok".into(),
+        protocol_version: 1,
+        uptime_seconds: uptime,
+        repo_count,
+        cloud_configured: coord.cloud.is_some(),
+        cloud_external: coord.cloud_external,
+    })
+    .into_response()
+}
+
+async fn handle_get_repo(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+) -> Response {
+    if coord.authenticate(&headers, Some(&repo_id)).await.is_none() {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    }
+    let cluster = match coord.read_cluster().await {
+        Ok(c) => c,
+        Err(_) => return text_error(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable"),
+    };
+    match cluster.repos.get(&repo_id) {
+        Some(repo) => Json(repo.config.clone()).into_response(),
+        None => text_error(StatusCode::NOT_FOUND, "repository not found"),
+    }
+}
+
+async fn handle_update_repo(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<UpdateRepoRequest>,
+) -> Response {
+    let Some(caller) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !caller.is_admin() && !caller.can_write() {
+        return text_error(StatusCode::FORBIDDEN, "admin or write permission required");
+    }
+    let res = coord
+        .mutate_cluster(|cluster| {
+            let Some(repo) = cluster.repos.get_mut(&repo_id) else {
+                bail!("repository not found");
+            };
+            if let Some(name) = req.name {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    repo.config.name = trimmed.to_string();
+                }
+            }
+            if let Some(copies) = req.min_independent_copies {
+                repo.config.min_independent_copies = copies.max(1);
+            }
+            Ok(repo.config.clone())
+        })
+        .await;
+    match res {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(err) => text_error(StatusCode::NOT_FOUND, err.to_string()),
+    }
+}
+
+async fn handle_list_repo_invites(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+) -> Response {
+    let Some(caller) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !caller.is_admin() && !caller.can_write() {
+        return text_error(StatusCode::FORBIDDEN, "admin or write permission required");
+    }
+    let cluster = match coord.read_cluster().await {
+        Ok(c) => c,
+        Err(_) => return text_error(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable"),
+    };
+    let now = Utc::now().timestamp();
+    let invites: Vec<InviteRecord> = cluster
+        .invites
+        .values()
+        .filter(|inv| inv.repo_id == repo_id && inv.expires_at > now && inv.uses < inv.max_uses)
+        .cloned()
+        .collect();
+    Json(invites).into_response()
+}
+
+async fn handle_revoke_repo_invite(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath((repo_id, code)): AxumPath<(String, String)>,
+) -> Response {
+    let Some(caller) = coord.authenticate(&headers, Some(&repo_id)).await else {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    };
+    if !caller.is_admin() && !caller.can_write() {
+        return text_error(StatusCode::FORBIDDEN, "admin or write permission required");
+    }
+    let removed = coord
+        .mutate_cluster(|cluster| {
+            let matches = cluster
+                .invites
+                .get(&code)
+                .map(|i| i.repo_id == repo_id)
+                .unwrap_or(false);
+            if matches {
+                cluster.invites.remove(&code);
+            }
+            Ok(matches)
+        })
+        .await;
+    match removed {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => text_error(StatusCode::NOT_FOUND, "invite not found"),
+        Err(err) => text_error(StatusCode::SERVICE_UNAVAILABLE, err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn handle_repo_history(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Response {
+    if coord.authenticate(&headers, Some(&repo_id)).await.is_none() {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    }
+    let cluster = match coord.read_cluster().await {
+        Ok(c) => c,
+        Err(_) => return text_error(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable"),
+    };
+    let Some(repo) = cluster.repos.get(&repo_id) else {
+        return text_error(StatusCode::NOT_FOUND, "repository not found");
+    };
+    let mut entries: Vec<Entry> = repo
+        .ledger
+        .history
+        .values()
+        .filter(|e| query.path.is_empty() || e.path == query.path)
+        .cloned()
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.revision.cmp(&b.revision)));
+    Json(RepoHistoryResponse {
+        repo_id,
+        sequence: repo.ledger.head.sequence,
+        entries,
+    })
+    .into_response()
 }
