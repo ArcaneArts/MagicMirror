@@ -211,6 +211,10 @@ impl Coordinator {
         handlers::build_router(self)
     }
 
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<crate::model::RepoEvent> {
+        self.telemetry.subscribe()
+    }
+
     pub(crate) async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -498,13 +502,13 @@ impl Coordinator {
             staged.push(entry);
         }
 
-        let receipt = self
+        let (receipt, seq) = self
             .mutate_cluster(|cluster| {
                 let Some(repo) = cluster.repos.get_mut(repo_id) else {
                     bail!("repository {:?} not found", repo_id);
                 };
                 if let Some(existing) = repo.ledger.receipts.get(&key) {
-                    return replay_receipt(existing, &body);
+                    return Ok((replay_receipt(existing, &body)?, repo.ledger.head.sequence));
                 }
                 let result = apply_merge(&mut repo.ledger, &device.id, &proposal.changes, staged)?;
                 let receipt = Receipt {
@@ -512,7 +516,7 @@ impl Coordinator {
                     result,
                 };
                 repo.ledger.receipts.insert(key, receipt.clone());
-                Ok(receipt)
+                Ok((receipt, repo.ledger.head.sequence))
             })
             .await?;
 
@@ -532,6 +536,7 @@ impl Coordinator {
                 &format!("committed by {}", device.id),
                 size,
             );
+            self.telemetry.publish_event(repo_id, seq, kind, &res.path);
         }
         Ok(receipt)
     }

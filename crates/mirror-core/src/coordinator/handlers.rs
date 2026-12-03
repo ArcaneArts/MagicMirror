@@ -13,14 +13,18 @@ use anyhow::bail;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::Deserialize;
+use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
 
 pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
     Router::new()
@@ -32,6 +36,7 @@ pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
         .route("/v1/objects/{revision}/{digest}", get(handle_default_object))
         .route("/v1/protection/{revision}", get(handle_default_protection))
         .route("/v1/protection-match", get(handle_default_protection_match))
+        .route("/v1/events", get(handle_default_events))
         // Health & multi-repo + invite & management routes
         .route("/v1/health", get(handle_health))
         .route("/v1/join", post(handle_join))
@@ -90,6 +95,7 @@ pub(crate) fn build_router(coord: Arc<Coordinator>) -> Router {
         )
         .route("/v1/repos/{repo_id}/activity", get(handle_repo_activity))
         .route("/v1/repos/{repo_id}/history", get(handle_repo_history))
+        .route("/v1/repos/{repo_id}/events", get(handle_repo_events))
         .layer(DefaultBodyLimit::max(32 << 20))
         .with_state(coord)
 }
@@ -1212,4 +1218,45 @@ async fn handle_repo_history(
         entries,
     })
     .into_response()
+}
+
+async fn handle_default_events(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+) -> Response {
+    handle_events_inner(coord, headers, DEFAULT_REPO_ID.to_string()).await
+}
+
+async fn handle_repo_events(
+    State(coord): State<Arc<Coordinator>>,
+    headers: HeaderMap,
+    AxumPath(repo_id): AxumPath<String>,
+) -> Response {
+    handle_events_inner(coord, headers, repo_id).await
+}
+
+async fn handle_events_inner(
+    coord: Arc<Coordinator>,
+    headers: HeaderMap,
+    repo_id: String,
+) -> Response {
+    if coord.authenticate(&headers, Some(&repo_id)).await.is_none() {
+        return text_error(StatusCode::UNAUTHORIZED, "device authentication required");
+    }
+    let rx = coord.subscribe_events();
+    let stream = BroadcastStream::new(rx).filter_map(move |msg| {
+        let target_repo = repo_id.clone();
+        match msg {
+            Ok(evt) if evt.repo_id == target_repo => {
+                let data = serde_json::to_string(&evt).unwrap_or_default();
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event(evt.kind).data(data),
+                ))
+            }
+            _ => None,
+        }
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
 }

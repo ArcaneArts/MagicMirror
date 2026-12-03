@@ -579,3 +579,61 @@ async fn sim_five_way_mesh_fanout() {
     }
     let _ = &cluster.peer_secret;
 }
+
+#[tokio::test]
+async fn sim_mirrorignore_and_sse_event_stream() {
+    let mut cluster = TestCluster::start("ign", 1, None, false).await;
+    let a = cluster.add_node("alpha", "host-a", "write").await;
+    let b = cluster.add_node("beta", "host-b", "write").await;
+
+    // Subscribe to the real SSE event stream before alpha commits.
+    let sse_url = format!("{}/v1/repos/ign/events", cluster.base_url);
+    let sse_token = cluster.nodes[b].api.raw().secret.clone();
+    let sse_task = tokio::spawn(async move {
+        let mut resp = reqwest::Client::new()
+            .get(&sse_url)
+            .header("Authorization", format!("Bearer {}", sse_token))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        let mut collected = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(Some(chunk))) =
+                tokio::time::timeout(Duration::from_millis(500), resp.chunk()).await
+            {
+                collected.push_str(&String::from_utf8_lossy(&chunk));
+                if collected.contains("kept.txt") {
+                    return collected;
+                }
+            }
+        }
+        collected
+    });
+
+    // Give the SSE connection a moment to register on the broadcast channel.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    cluster.nodes[a].write_file(".mirrorignore", b"*.log\nbuild/\n!keep.log\n");
+    cluster.nodes[a].write_file("kept.txt", b"sync-me");
+    cluster.nodes[a].write_file("debug.log", b"ignore-me");
+    cluster.nodes[a].write_file("keep.log", b"negated-keep");
+    cluster.nodes[a].write_file("build/artifact.o", b"ignore-dir");
+    cluster.converge_connected(3).await;
+
+    // Beta receives .mirrorignore, kept.txt, and keep.log, but NOT debug.log or build/artifact.o.
+    assert_eq!(cluster.nodes[b].read_file("kept.txt").unwrap(), b"sync-me");
+    assert_eq!(cluster.nodes[b].read_file("keep.log").unwrap(), b"negated-keep");
+    assert!(cluster.nodes[b].read_file(".mirrorignore").is_some());
+    assert!(cluster.nodes[b].read_file("debug.log").is_none());
+    assert!(cluster.nodes[b].read_file("build/artifact.o").is_none());
+
+    // Confirm real-time SSE stream delivered the commit event for kept.txt.
+    let sse_body = sse_task.await.unwrap();
+    assert!(
+        sse_body.contains("kept.txt"),
+        "expected SSE event for kept.txt, got: {}",
+        sse_body
+    );
+}

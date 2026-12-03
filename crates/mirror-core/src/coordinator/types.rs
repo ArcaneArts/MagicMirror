@@ -1,10 +1,11 @@
 use crate::http_util::Device;
-use crate::model::{ActivityEvent, Digest, Entry, InviteRecord, RepoConfig, Snapshot};
+use crate::model::{ActivityEvent, Digest, Entry, InviteRecord, RepoConfig, RepoEvent, Snapshot};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::Mutex as StdMutex;
+use tokio::sync::broadcast;
 
 pub const DEFAULT_REPO_ID: &str = "default";
 
@@ -83,16 +84,33 @@ pub(crate) struct Telemetry {
     pub(crate) bytes_served: AtomicU64,
     last_seen: StdMutex<HashMap<String, i64>>,
     events: StdMutex<HashMap<String, VecDeque<ActivityEvent>>>,
+    events_tx: broadcast::Sender<RepoEvent>,
 }
 
 impl Telemetry {
     pub(crate) fn new() -> Self {
+        let (events_tx, _) = broadcast::channel(256);
         Self {
             started_at: Utc::now().timestamp(),
             bytes_served: AtomicU64::new(0),
             last_seen: StdMutex::new(HashMap::new()),
             events: StdMutex::new(HashMap::new()),
+            events_tx,
         }
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<RepoEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub(crate) fn publish_event(&self, repo_id: &str, sequence: u64, kind: &str, path: &str) {
+        let _ = self.events_tx.send(RepoEvent {
+            repo_id: repo_id.to_string(),
+            sequence,
+            kind: kind.to_string(),
+            path: path.to_string(),
+            timestamp: Utc::now().timestamp(),
+        });
     }
 
     pub(crate) fn touch_device(&self, device_id: &str) {

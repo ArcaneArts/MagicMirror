@@ -5,6 +5,7 @@ use crate::apply::{
 };
 use crate::coordinator::{Receipt, DEFAULT_REPO_ID};
 use crate::http_util::{authorized, valid_endpoint_url, Client};
+use crate::ignore::IgnoreRules;
 use crate::model::{
     valid_path, valid_repo_id, AnnounceRequest, Change, Digest, Entry, Manifest, MaterializeReport,
     Proposal, Snapshot,
@@ -297,34 +298,134 @@ impl Agent {
         Ok(count)
     }
 
-    pub async fn run(&mut self, mut shutdown: tokio::sync::watch::Receiver<bool>, interval: Duration) -> Result<()> {
-        let mut ticker = tokio::time::interval(interval);
+    pub async fn run(
+        &mut self,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+        interval: Duration,
+    ) -> Result<()> {
+        let (wake_tx, mut wake_rx) = tokio::sync::mpsc::channel::<()>(32);
+
+        // OS-native filesystem watcher (FSEvents on macOS, inotify on Linux).
+        let fs_tx = wake_tx.clone();
+        let _watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if res.is_ok() {
+                let _ = fs_tx.try_send(());
+            }
+        })
+        .ok()
+        .and_then(|mut w| {
+            use notify::Watcher;
+            w.watch(&self.root_path, notify::RecursiveMode::Recursive)
+                .ok()
+                .map(|()| w)
+        });
+
+        // Background SSE listener waking this agent immediately when peers commit.
+        let sse_url = format!("{}{}", self.server.url, self.route("events"));
+        let sse_secret = self.server.secret.clone();
+        let sse_tx = wake_tx.clone();
+        let sse_disconnected = self.disconnected.clone();
+        let mut sse_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+                .unwrap_or_else(|_| crate::http_util::shared_http_client());
+            loop {
+                if *sse_shutdown.borrow() {
+                    break;
+                }
+                if sse_disconnected.load(Ordering::Relaxed) {
+                    tokio::select! {
+                        _ = sse_shutdown.changed() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                    }
+                }
+                let req = client
+                    .get(&sse_url)
+                    .header("Authorization", format!("Bearer {}", sse_secret))
+                    .header("Accept", "text/event-stream")
+                    .send();
+                let resp = tokio::select! {
+                    _ = sse_shutdown.changed() => break,
+                    r = req => r,
+                };
+                if let Ok(mut resp) = resp {
+                    if resp.status().is_success() {
+                        loop {
+                            let chunk = tokio::select! {
+                                _ = sse_shutdown.changed() => return,
+                                c = resp.chunk() => c,
+                            };
+                            match chunk {
+                                Ok(Some(bytes)) => {
+                                    if bytes.windows(5).any(|w| w == b"data:") {
+                                        let _ = sse_tx.try_send(());
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = sse_shutdown.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+            }
+        });
+
+        // Trigger one initial sync immediately, then rely on FSEvents + SSE + fallback sweep.
+        let _ = wake_tx.try_send(());
+        let fallback_interval = if _watcher.is_some() {
+            interval.max(Duration::from_secs(3))
+        } else {
+            interval
+        };
+        let mut ticker = tokio::time::interval(fallback_interval);
+        let settle_tick = interval.min(Duration::from_millis(500));
+
         loop {
+            let has_pending_settle = !self.observed.is_empty() || self.journal.outbox.is_some();
             tokio::select! {
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         return Ok(());
                     }
                 }
+                Some(()) = wake_rx.recv() => {
+                    // Drain any burst of coalesced FS events.
+                    while wake_rx.try_recv().is_ok() {}
+                    self.run_single_tick().await?;
+                }
                 _ = ticker.tick() => {
-                    if self.is_disconnected() {
-                        if let Err(err) = self.index_local_only() {
-                            if err.downcast_ref::<PersistenceError>().is_some() {
-                                return Err(err);
-                            }
-                            tracing::warn!(error = %err, "disconnected local index pass pending");
-                        }
-                        continue;
-                    }
-                    if let Err(err) = self.sync_once().await {
-                        if err.downcast_ref::<PersistenceError>().is_some() {
-                            return Err(err);
-                        }
-                        tracing::warn!(error = %err, "sync pass pending");
-                    }
+                    self.run_single_tick().await?;
+                }
+                _ = tokio::time::sleep(settle_tick), if has_pending_settle => {
+                    self.run_single_tick().await?;
                 }
             }
         }
+    }
+
+    async fn run_single_tick(&mut self) -> Result<()> {
+        if self.is_disconnected() {
+            if let Err(err) = self.index_local_only() {
+                if err.downcast_ref::<PersistenceError>().is_some() {
+                    return Err(err);
+                }
+                tracing::warn!(error = %err, "disconnected local index pass pending");
+            }
+            return Ok(());
+        }
+        if let Err(err) = self.sync_once().await {
+            if err.downcast_ref::<PersistenceError>().is_some() {
+                return Err(err);
+            }
+            tracing::warn!(error = %err, "sync pass pending");
+        }
+        Ok(())
     }
 
     pub async fn sync_once(&mut self) -> Result<()> {
@@ -417,6 +518,7 @@ impl Agent {
     }
 
     pub(crate) fn scan(&mut self, now: Instant) -> Result<Vec<Change>> {
+        let ignore = IgnoreRules::load_from_root(&self.root_path);
         let mut changes = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut skipped: HashSet<String> = HashSet::new();
@@ -437,7 +539,7 @@ impl Agent {
 
             let file_type = entry.file_type();
             if file_type.is_dir() {
-                if name != "." && !valid_path(&name) {
+                if name != "." && (!valid_path(&name) || ignore.is_ignored(&name, true)) {
                     skipped.insert(name);
                     iter.skip_current_dir();
                     continue;
@@ -450,7 +552,7 @@ impl Agent {
                 }
                 continue;
             }
-            if !valid_path(&name) || !file_type.is_file() {
+            if !valid_path(&name) || !file_type.is_file() || ignore.is_ignored(&name, false) {
                 continue;
             }
             if self.quiesced && is_git_operation_marker(&name) {
@@ -497,9 +599,10 @@ impl Agent {
             if seen.contains(&name) || base.manifest.is_none() {
                 continue;
             }
-            let ignored = skipped
-                .iter()
-                .any(|dir| dir == "." || name.starts_with(&format!("{}/", dir)));
+            let ignored = ignore.is_ignored(&name, false)
+                || skipped
+                    .iter()
+                    .any(|dir| dir == "." || name.starts_with(&format!("{}/", dir)));
             if !ignored
                 && (self.quiesced || !contains_git_path(&name))
                 && self.is_quiet(&name, None, now)

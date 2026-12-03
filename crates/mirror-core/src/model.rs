@@ -413,6 +413,16 @@ pub struct RepoHistoryResponse {
     pub entries: Vec<Entry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoEvent {
+    pub repo_id: String,
+    pub sequence: u64,
+    pub kind: String,
+    pub path: String,
+    pub timestamp: i64,
+}
+
 pub fn valid_repo_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48
