@@ -132,3 +132,11 @@ export interface LiveMemberView {
   revoked: boolean;
   lastSeen: number;
 }
+
+export interface LanBeacon {
+  hostId: string;
+  hostname: string;
+  coordinatorUrl: string;
+  repos: string[];
+  timestamp: number;
+}

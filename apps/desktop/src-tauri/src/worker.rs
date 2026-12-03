@@ -2,6 +2,7 @@ use crate::state::{DesktopState, StateStore, SyncGroup};
 use anyhow::{bail, Result};
 use mirror_core::agent::{random_id, Agent};
 use mirror_core::coordinator::Coordinator;
+use mirror_core::discovery::run_beacon;
 use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
 use mirror_core::http_util::{detect_lan_ip, Client, Device};
 use mirror_core::model::{CreateInviteRequest, CreateInviteResponse, CreateRepoRequest};
@@ -128,6 +129,15 @@ impl WorkerManager {
                 tracing::error!(error = %err, "embedded coordinator stopped");
             }
         });
+        if state.settings.allow_lan {
+            let beacon_rx = tx.subscribe();
+            let host_id = state.host_id.clone();
+            let adv = advertise_url.clone();
+            let repo_names: Vec<String> = state.groups.iter().map(|g| g.name.clone()).collect();
+            tokio::spawn(async move {
+                run_beacon(host_id, adv, move || repo_names.clone(), beacon_rx).await;
+            });
+        }
 
         tracing::info!(bind = %bind_addr, advertise = %advertise_url, "embedded coordinator started");
         *guard = Some(RunningCoordinator {

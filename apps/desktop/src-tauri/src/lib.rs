@@ -2,6 +2,7 @@ pub mod state;
 pub mod worker;
 
 use mirror_core::agent::random_id;
+use mirror_core::discovery::{scan_lan, LanBeacon};
 use mirror_core::http_util::Client;
 use mirror_core::model::{
     CreateRepoRequest, InviteToken, JoinRequest, JoinResponse, MemberView, UpdateMemberRequest,
@@ -417,6 +418,13 @@ async fn update_live_member(
 }
 
 #[tauri::command]
+async fn discover_lan_peers() -> Result<Vec<LanBeacon>, String> {
+    scan_lan(std::time::Duration::from_secs(2))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn pick_folder() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -539,6 +547,7 @@ pub fn run() {
             join_repository,
             list_live_members,
             update_live_member,
+            discover_lan_peers,
             pick_folder
         ])
         .run(tauri::generate_context!())

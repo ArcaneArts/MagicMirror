@@ -26,7 +26,14 @@ The runner creates a new bucket with Object Lock, generates disposable credentia
 
 ## Run the system tray desktop app (Tauri + Vite + shadcn/ui)
 
-The managed system tray app lives in `apps/desktop` and shares `mirror-core` directly in Rust. It provides a menu bar tray icon (left-click to show/hide, right-click menu to toggle window, pause/resume sync, or quit) and management views for **Overview / Sync Progress**, **Memberships**, **Groups & Policies**, and **Settings**.
+The managed system tray app lives in `apps/desktop` and embeds `mirror-core`'s SQLite multi-repo coordinator, per-folder sync agents, and UDP LAN discovery beacon directly in Rust. It provides a menu bar tray icon (left-click to show/hide, right-click menu to toggle window, pause/resume sync, or quit) and management views for:
+
+- **Overview:** Embedded Rust coordinator status, LAN advertise URL, active workers, live sync progress & protection bar, recent activity feed, and **Scan LAN** peer discovery.
+- **Members:** Live coordinator memberships per repository with role badges and instant revoke/restore.
+- **Groups:** **Share Local Folder as Repository** (starts syncing and copies an `mm1:...` invite key) and **Join Remote Repository via Key** (choose **On-Demand Finder Cloud Icons** or **Full Sync** destination folder).
+- **Settings:** Embedded coordinator port, LAN sharing (`0.0.0.0`), quiet settle delay, quiesced-Git toggle, tray preferences, and optional **S3 / MinIO** + **Google Cloud Storage (GCS)** cloud offload backends.
+
+See [`docs/QA-CHECKLIST.md`](docs/QA-CHECKLIST.md) for the complete two-computer LAN, Finder cloud icon, and cloud offload QA walkthrough.
 
 ```sh
 cd apps/desktop

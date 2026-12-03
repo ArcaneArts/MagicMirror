@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod apply;
 pub mod coordinator;
+pub mod discovery;
 pub mod gcs;
 pub mod http_util;
 pub mod model;

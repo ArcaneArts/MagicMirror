@@ -5,6 +5,7 @@ import type {
   DesktopState,
   JoinRepositoryRequest,
   JoinRepositoryResponse,
+  LanBeacon,
   LiveCoordinatorStatus,
   LiveMemberView,
   Membership,
@@ -211,4 +212,9 @@ export async function updateLiveMember(
 export async function pickFolder(): Promise<string | null> {
   if (!isTauri) return null;
   return invoke<string | null>("pick_folder");
+}
+
+export async function discoverLanPeers(): Promise<LanBeacon[]> {
+  if (!isTauri) return [];
+  return invoke<LanBeacon[]>("discover_lan_peers");
 }

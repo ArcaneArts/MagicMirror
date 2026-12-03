@@ -2,6 +2,7 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use mirror_core::agent::{materialize_for_repo, Agent};
 use mirror_core::coordinator::{Coordinator, DEFAULT_REPO_ID};
+use mirror_core::discovery::{run_beacon, scan_lan};
 use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
 use mirror_core::http_util::{
     detect_lan_ip, local_host_id, valid_endpoint_url, valid_loopback_url, Client, Device,
@@ -150,6 +151,10 @@ enum Commands {
         #[arg(long, default_value = DEFAULT_REPO_ID)]
         repo: String,
     },
+    Discover {
+        #[arg(long, default_value_t = 3)]
+        timeout: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -278,7 +283,24 @@ async fn run() -> Result<()> {
                 let dsn = required_env("MIRROR_POSTGRES_DSN")?;
                 Coordinator::open(&dsn, device_list, peer_secret, cloud, independent).await?
             };
-            serve(&listen, allow_lan, coordinator.router(), None).await
+            let adv_for_beacon = coordinator.advertise_url.clone();
+            let beacon_worker: Option<WorkerFn> = if allow_lan {
+                Some(Box::new(move |rx| {
+                    Box::pin(async move {
+                        run_beacon(
+                            local_host_id(),
+                            adv_for_beacon,
+                            || vec![DEFAULT_REPO_ID.to_string()],
+                            rx,
+                        )
+                        .await;
+                        Ok(())
+                    })
+                }))
+            } else {
+                None
+            };
+            serve(&listen, allow_lan, coordinator.router(), beacon_worker).await
         }
         Commands::Agent {
             repo,
@@ -460,6 +482,11 @@ async fn run() -> Result<()> {
                 .get_json(&format!("/v1/repos/{}/activity", repo))
                 .await?;
             println!("{}", serde_json::to_string_pretty(&activity)?);
+            Ok(())
+        }
+        Commands::Discover { timeout } => {
+            let peers = scan_lan(Duration::from_secs(timeout.max(1))).await?;
+            println!("{}", serde_json::to_string_pretty(&peers)?);
             Ok(())
         }
     }

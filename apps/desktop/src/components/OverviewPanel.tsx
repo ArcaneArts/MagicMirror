@@ -1,17 +1,21 @@
+import { useState } from "react";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
   CloudOff,
   FolderSync,
+  Radar,
   Radio,
   ShieldCheck,
   Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import type { DesktopState, LiveCoordinatorStatus } from "@/lib/types";
+import { discoverLanPeers } from "@/lib/tauri";
+import type { DesktopState, LanBeacon, LiveCoordinatorStatus } from "@/lib/types";
 
 interface OverviewPanelProps {
   state: DesktopState;
@@ -26,6 +30,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function OverviewPanel({ state, live }: OverviewPanelProps) {
+  const [lanPeers, setLanPeers] = useState<LanBeacon[]>([]);
+  const [scanning, setScanning] = useState(false);
   const protectionPct =
     live.totalFiles > 0 ? Math.round((live.protectedFiles / live.totalFiles) * 100) : 100;
   const enabledGroups = state.groups.filter((g) => g.enabled).length;
@@ -165,6 +171,59 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between">
+            <CardTitle className="flex items-center gap-1.5">
+              <Radar className="h-3.5 w-3.5 text-primary" />
+              Nearby LAN Peers
+            </CardTitle>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={scanning}
+              onClick={async () => {
+                setScanning(true);
+                try {
+                  setLanPeers(await discoverLanPeers());
+                } finally {
+                  setScanning(false);
+                }
+              }}
+            >
+              {scanning ? "Scanning…" : "Scan LAN"}
+            </Button>
+          </div>
+          <CardDescription>
+            Broadcasts UDP beacons on port 41819 when LAN sharing is enabled.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {lanPeers.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              Click Scan LAN to discover nearby Magic Mirror coordinators.
+            </p>
+          ) : (
+            <ul className="space-y-1.5 text-[11px]">
+              {lanPeers.map((peer) => (
+                <li
+                  key={peer.coordinatorUrl}
+                  className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background/40 px-2 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{peer.hostname}</div>
+                    <div className="font-mono text-[10px] text-muted-foreground truncate">
+                      {peer.coordinatorUrl}
+                    </div>
+                  </div>
+                  <Badge variant="outline">{peer.repos.length} repos</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
