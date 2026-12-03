@@ -36,6 +36,7 @@ pub struct Coordinator {
     pub cloud: Option<Arc<dyn RetainedStore>>,
     pub cloud_external: bool,
     pub advertise_url: String,
+    pub cert_fingerprint: String,
     pub(crate) staging_store: LocalStore,
     pub(crate) telemetry: Telemetry,
 }
@@ -58,6 +59,7 @@ impl Coordinator {
             cloud,
             cloud_external,
             advertise_url: default_advertise_url(8100),
+            cert_fingerprint: String::new(),
             staging_store: LocalStore::new(staging_dir),
             telemetry: Telemetry::new(),
         }))
@@ -80,6 +82,7 @@ impl Coordinator {
             cloud,
             cloud_external,
             advertise_url,
+            cert_fingerprint: String::new(),
             staging_store: LocalStore::new(staging_dir),
             telemetry: Telemetry::new(),
         }))
@@ -96,11 +99,42 @@ impl Coordinator {
             cloud,
             cloud_external,
             advertise_url: "http://127.0.0.1:8100".into(),
+            cert_fingerprint: String::new(),
             staging_store: LocalStore::new(std::env::temp_dir().join("mirror-test-staging")),
             telemetry: Telemetry::new(),
         }
     }
+}
 
+pub struct SqliteCoordinatorOptions {
+    pub db_path: PathBuf,
+    pub staging_dir: PathBuf,
+    pub devices: Vec<Device>,
+    pub peer_secret: String,
+    pub cloud: Option<Arc<dyn RetainedStore>>,
+    pub cloud_external: bool,
+    pub advertise_url: String,
+    pub cert_fingerprint: String,
+}
+
+impl Coordinator {
+    pub fn open_sqlite_configured(opts: SqliteCoordinatorOptions) -> Result<Arc<Self>> {
+        let initial_devices = validate_devices(opts.devices, &opts.peer_secret)?;
+        let db = CoordinatorDb::open_sqlite(&opts.db_path, initial_devices)?;
+        Ok(Arc::new(Self {
+            db: Some(db),
+            peer_secret: opts.peer_secret,
+            cloud: opts.cloud,
+            cloud_external: opts.cloud_external,
+            advertise_url: opts.advertise_url,
+            cert_fingerprint: opts.cert_fingerprint,
+            staging_store: LocalStore::new(opts.staging_dir),
+            telemetry: Telemetry::new(),
+        }))
+    }
+}
+
+impl Coordinator {
     pub(crate) async fn read_cluster(&self) -> Result<ClusterState> {
         match &self.db {
             Some(db) => db.read_cluster().await,
@@ -183,6 +217,7 @@ impl Coordinator {
                 repo_name: repo.config.name.clone(),
                 invite_code: code.clone(),
                 role,
+                cert_fingerprint: self.cert_fingerprint.clone(),
             };
             let key = token.encode()?;
             cluster.invites.insert(code, invite.clone());

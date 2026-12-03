@@ -257,6 +257,8 @@ pub struct InviteToken {
     pub repo_name: String,
     pub invite_code: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cert_fingerprint: String,
 }
 
 impl InviteToken {

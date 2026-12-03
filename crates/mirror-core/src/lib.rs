@@ -11,6 +11,7 @@ pub mod s3;
 pub mod storage;
 pub mod store;
 pub mod throttle;
+pub mod tls;
 
 #[cfg(test)]
 mod tests;

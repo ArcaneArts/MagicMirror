@@ -472,7 +472,7 @@ async fn run() -> Result<()> {
             peer,
         } => {
             let token = InviteToken::decode(&key)?;
-            let resp = CoordinatorClient::new(&token.server, "")
+            let resp = CoordinatorClient::new_pinned(&token.server, "", &token.cert_fingerprint)?
                 .join(&JoinRequest {
                     invite_code: token.invite_code,
                     repo_id: token.repo_id,

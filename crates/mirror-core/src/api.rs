@@ -23,6 +23,22 @@ impl CoordinatorClient {
         }
     }
 
+    /// Create a client pinned to a specific TLS certificate fingerprint (`sha256:<hex>`).
+    /// If `cert_fingerprint` is empty, uses the standard pooled client.
+    pub fn new_pinned(
+        url: impl Into<String>,
+        secret: impl Into<String>,
+        cert_fingerprint: &str,
+    ) -> Result<Self> {
+        if cert_fingerprint.trim().is_empty() {
+            return Ok(Self::new(url, secret));
+        }
+        let http = crate::tls::build_pinned_http_client(cert_fingerprint)?;
+        Ok(Self {
+            client: Client::with_http_client(url, secret, http),
+        })
+    }
+
     pub fn from_client(client: Client) -> Self {
         Self { client }
     }

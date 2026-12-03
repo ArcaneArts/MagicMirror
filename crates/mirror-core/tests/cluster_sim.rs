@@ -697,3 +697,102 @@ async fn sim_direct_p2p_chunk_grants_and_gc() {
     assert_eq!(gc.removed, 1, "old v1 chunk must be reclaimed by GC");
     assert_eq!(gc.kept, 1, "live v2 chunk must be kept");
 }
+
+#[tokio::test]
+async fn sim_pinned_tls_invite_and_fingerprint_mismatch_rejected() {
+    use mirror_core::model::InviteToken;
+    use mirror_core::tls::{ensure_self_signed_identity, serve_axum_tls, server_acceptor};
+
+    let tmp = TempDir::new().unwrap();
+    let identity = ensure_self_signed_identity(tmp.path(), &[]).unwrap();
+    assert!(identity.fingerprint.starts_with("sha256:"));
+
+    // Reloading from the same directory must return the exact same persistent certificate.
+    let reloaded = ensure_self_signed_identity(tmp.path(), &[]).unwrap();
+    assert_eq!(reloaded.fingerprint, identity.fingerprint);
+
+    let admin_secret = random_id();
+    let peer_secret = random_id();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let https_url = format!("https://127.0.0.1:{}", addr.port());
+
+    let coord = Coordinator::open_sqlite_configured(
+        mirror_core::coordinator::SqliteCoordinatorOptions {
+            db_path: tmp.path().join("coord.sqlite"),
+            staging_dir: tmp.path().join("staging"),
+            devices: vec![Device {
+                id: "admin".into(),
+                secret: admin_secret.clone(),
+                peer: String::new(),
+                write: true,
+                principal: "owner".into(),
+                device_name: "TLS Admin".into(),
+                host_id: "host-tls".into(),
+                role: "admin".into(),
+                revoked: false,
+                repos: vec![],
+            }],
+            peer_secret,
+            cloud: None,
+            cloud_external: false,
+            advertise_url: https_url.clone(),
+            cert_fingerprint: identity.fingerprint.clone(),
+        },
+    )
+    .unwrap();
+
+    let acceptor = server_acceptor(&identity).unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let router = coord.clone().router();
+    tokio::spawn(async move {
+        let _ = serve_axum_tls(listener, router, acceptor, rx).await;
+    });
+
+    // Pinned client with exact fingerprint succeeds over HTTPS!
+    let pinned_admin =
+        CoordinatorClient::new_pinned(&https_url, &admin_secret, &identity.fingerprint).unwrap();
+    let health = pinned_admin.health().await.unwrap();
+    assert_eq!(health.status, "ok");
+
+    // Invite created by TLS coordinator embeds cert_fingerprint cleanly in mm1: key.
+    let inv = pinned_admin
+        .repo("default")
+        .create_invite(&CreateInviteRequest {
+            role: "read".into(),
+            ttl_seconds: 300,
+            max_uses: 1,
+            advertise_server: https_url.clone(),
+        })
+        .await
+        .unwrap();
+    let decoded = InviteToken::decode(&inv.key).unwrap();
+    assert_eq!(decoded.cert_fingerprint, identity.fingerprint);
+
+    // Pinned join using decoded token succeeds over HTTPS.
+    let joiner =
+        CoordinatorClient::new_pinned(&decoded.server, "", &decoded.cert_fingerprint).unwrap();
+    let joined = joiner
+        .join(&JoinRequest {
+            invite_code: decoded.invite_code,
+            repo_id: decoded.repo_id,
+            device_id: "tls-client".into(),
+            device_name: "TLS Client".into(),
+            principal: "alice".into(),
+            host_id: "host-client".into(),
+            peer_url: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(joined.device_id, "tls-client");
+
+    // Wrong fingerprint MUST fail TLS verification!
+    let wrong_fp = format!("sha256:{}", "0".repeat(64));
+    let bad_client = CoordinatorClient::new_pinned(&https_url, "", &wrong_fp).unwrap();
+    assert!(
+        bad_client.health().await.is_err(),
+        "mismatched TLS fingerprint must be rejected"
+    );
+
+    let _ = tx.send(true);
+}
