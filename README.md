@@ -1,30 +1,48 @@
 # Magic Mirror
 
-Magic Mirror synchronizes two ordinary folders through a local coordinator. The optional MinIO backend keeps verified, versioned copies. A signed macOS app presents protected files in a read-only Finder location that downloads content on demand. Edit in the original working folder, not in the Finder location.
+Magic Mirror synchronizes ordinary folders through a local coordinator written in **pure Rust** (`crates/mirror-core`, `crates/mirror-cli`), includes a **Tauri v2 + Vite + shadcn/ui** system tray desktop control surface (`apps/desktop`), supports an optional versioned S3/MinIO Object Lock backend, and provides a signed macOS **File Provider** extension (`macos/`) for read-only on-demand browsing in Finder. Edit files in the synced working folders, not in the Finder projection.
 
 This v1 runs on numeric loopback. The local acceptance tests don't need AWS credentials, a Google account, or an iCloud login. Same-Mac MinIO testing simulates an independent storage provider; it does not protect against loss of the Mac.
 
 ## Run the local tests
 
-Install Go 1.25 or later, a C toolchain for SQLite, PostgreSQL with `initdb` and `postgres` on `PATH`, Git, and Python 3.10 or later. Run these commands as a normal user from the checkout:
+Install Rust (1.85+ / Cargo), PostgreSQL with `initdb` and `postgres` on `PATH`, Git, Python 3.10+, and Node.js 22+ with `pnpm`. Run these commands as a normal user from the checkout:
 
 ```sh
-go test -race ./...
-go vet ./...
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 python3 scripts/acceptance.py peer
 ```
 
-The peer runner creates two separate writable directories and checks both sync directions. It starts its own PostgreSQL server and does not start MinIO. Look for `QA_EVT` pass lines and the `Artifacts:` path.
+The peer runner creates two separate writable directories and checks both sync directions, live unsaved-edit protection, offline/delete-vs-edit conflicts, build settle churn, Git lockfile deferral, and quiesced Git reconstruction. It starts its own PostgreSQL server and does not start MinIO. Look for `QA_EVT` pass lines and the `Artifacts:` path.
 
-For the MinIO scenario, use the tested server source revision or supply a binary from that release:
+For the MinIO scenario, supply a MinIO binary built from `RELEASE.2025-09-07T16-13-09Z`:
 
 ```sh
-tools=$(mktemp -d /tmp/mirror-tools.XXXXXXXX)
-GOBIN="$tools" go install github.com/minio/minio@RELEASE.2025-09-07T16-13-09Z
-python3 scripts/acceptance.py minio --minio-bin "$tools/minio"
+python3 scripts/acceptance.py minio --minio-bin /path/to/minio
 ```
 
-The runner creates a new bucket with Object Lock, generates disposable credentials, and verifies that the requested object version cannot be deleted while the legal hold is active. It also checks interrupted upload, an unavailable provider, and restore from MinIO with the seeder stopped. A separate `mirrorqa` build simulates independent placement. The normal build rejects same-host placement for offload.
+The runner creates a new bucket with Object Lock, generates disposable credentials, and runs the Rust integration test (`cargo test -p mirror-core --test s3_integration`) proving MinIO refuses deletion of a legal-held exact version. It also checks multi-source peer+MinIO reads, corrupt MinIO chunk fallback to peer, interrupted upload, corrupt sole-source fail-closed behavior, an unavailable provider, and restore from MinIO with the seeder stopped. A separate `--features mirrorqa` build simulates independent placement; the default build rejects same-host placement for offload.
+
+## Run the system tray desktop app (Tauri + Vite + shadcn/ui)
+
+The managed system tray app lives in `apps/desktop` and shares `mirror-core` directly in Rust. It provides a menu bar tray icon (left-click to show/hide, right-click menu to toggle window, pause/resume sync, or quit) and management views for **Overview / Sync Progress**, **Memberships**, **Groups & Policies**, and **Settings**.
+
+```sh
+cd apps/desktop
+pnpm install
+pnpm build
+pnpm tauri dev
+```
+
+To package a macOS `.app` bundle:
+
+```sh
+cd apps/desktop
+pnpm tauri build --bundles app
+```
+
+The desktop app persists its local configuration to `~/Library/Application Support/MagicMirror/desktop-state.json` (mode `0600`), enforces the offload safety floor (`>= 1` independent copy), and streams live snapshot, protection, pending-revision, and conflict telemetry when pointed at a running loopback coordinator with a device token.
 
 ## Start two working folders
 
@@ -34,7 +52,8 @@ The following example runs a disposable peer-only setup in one terminal. Use fre
 umask 077
 lab=$(mktemp -d /tmp/mirror-local.XXXXXXXX)
 mkdir "$lab/alpha" "$lab/beta" "$lab/socket"
-go build -o "$lab/mirror" ./cmd/mirror
+cargo build -p mirror-cli --bin mirror
+cp target/debug/mirror "$lab/mirror"
 initdb -D "$lab/pg" -A trust --no-instructions
 pg_ctl -D "$lab/pg" -l "$lab/postgres.log" -o "-h '' -k $lab/socket -p 18199" -w start
 export MIRROR_POSTGRES_DSN="host=$lab/socket port=18199 dbname=postgres sslmode=disable"
@@ -73,20 +92,18 @@ install_dir=$(mktemp -d "$HOME/Applications/MagicMirrorQA.XXXXXXXX")
 app="$install_dir/Magic Mirror.app"
 ditto '.build/macos/Build/Products/Debug/Magic Mirror.app' "$app"
 codesign --verify --strict --deep "$app"
-python3 scripts/finder_acceptance.py --app "$app" --minio-bin "$tools/minio"
+python3 scripts/finder_acceptance.py --app "$app" --minio-bin /path/to/minio
 ```
+
+Pass `--non-interactive` to `scripts/finder_acceptance.py` to run the headless File Provider verification suite without manual Finder menu prompts.
 
 1. In Finder, select **Magic Mirror** under **Locations** when the runner prints the test domain. Click **Enable** if Finder asks. If macOS asks whether the terminal may open files in the test domain, allow access to that disposable domain. Don't grant broader disk access or change OS security settings.
 2. In list view, look for **Not Downloaded**. The runner checks dataless flags and zero allocated blocks before reading `multi.bin`. It then pins `folder` and waits for the child to download without reading it first.
 3. Wait for the runner to say the seeder is stopped and ask for the menu action. Right-click `multi.bin` in that test domain and choose **Remove Download**, not **Move to Trash**. The runner checks that the placeholder remains, the catalog revision is unchanged, and a read returns the original bytes from MinIO.
-4. Wait for the remaining busy-file and concurrent-update checks. The runner removes the domain it created and stops its processes. If interrupted, use the reported domain UUID with `"$app/Contents/MacOS/Magic Mirror" --qa remove <uuid>`. Remove only the disposable app copy and test directories you no longer need. Temporary logs may include fixture file names and local device tokens; don't share the whole artifact directory.
-
-If registration reports `NSFileProviderErrorDomain -2001` with underlying `-2014`, launch the signed bundle from `~/Applications`, not its build directory or `/tmp`. If the domain is registered but won't enumerate, check the **Enable** banner in Finder. `fileproviderctl evaluate <fixture-path>` reports download state without reading the file.
-
-The app can also connect an existing collection using a read-only device token. Its folder picker names the separate Finder view; it does not run the CLI agent, move the source folder, or replace it with placeholders. Selecting a domain shows its current **Kept Downloaded** (pinned) paths, any **Pending / Unprotected Revisions** held back from Finder, any **Conflicts**, and the last actionable error or failed offload reason. Use **Keep Downloaded** or **Unpin** for a path, with a blank path for the whole collection. The app's **Remove Download** works on a hydrated, unpinned file (including a clean older local revision whose exact bytes match a retained historical revision) and fails closed if it cannot verify a retained copy of the local bytes. Finder's own clean-file offload relies on the durable hold established before Magic Mirror serves the content. Pass `--non-interactive` to `scripts/finder_acceptance.py` to run the headless File Provider verification suite without manual Finder menu prompts.
+4. Wait for the remaining busy-file, pre-commit older-revision, and concurrent-update checks. The runner removes the domain it created and stops its processes.
 
 ## Scope and evidence
 
 See [observed acceptance results](docs/V1-ACCEPTANCE.md) and the [implementation plan](docs/PLAN.md). This build handles regular files in one collection. It does not provide writable Finder callbacks, a background macOS installer, LAN pairing, live AWS or GCS validation, or automatic repair of a revision that could not be uploaded. A later successful upload can advance the Finder view; an unprotected revision does not replace the last protected file there. History is not purged automatically.
 
-For Git, stop editors and Git operations before running both agents with `--quiesced-git`. The test covers a disposable standalone repository and checks both index and working-tree state. Activation is per file, not an atomic repository generation. Linked worktrees, submodules, and arbitrary live Git updates are not covered.
+For Git, stop editors and Git operations before running both agents with `--quiesced-git`. The test covers a disposable standalone repository and checks both index and working-tree state. Activation is per file, not an atomic repository generation. Linked worktrees, submodules, alternates, and arbitrary live Git updates are deferred and not synced.
