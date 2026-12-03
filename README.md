@@ -10,7 +10,8 @@ Everything runs on your own hardware. No cloud account is required for peer-to-p
 - **Finder right-click menu (`macos/FinderSync`).** Right-click any folder in Finder to create a seed mirror, join an existing mirror with an `mm1:` invite key, disconnect or reconnect networking without losing local change indexing, or destroy a mirror (either materialize all files locally and keep them, or disconnect first and delete locally).
 - **On-demand cloud files (`macos/Provider`).** Mounts joined mirrors in Finder with native cloud download icons (`SF_DATALESS`, zero allocated blocks until opened) and lets you pin folders (`Keep Downloaded`) or evict verified copies (`Remove Download`).
 - **Durability safety floor.** Magic Mirror refuses to offload or evict a file unless at least `min_independent_copies` (always `>= 1`) verified copies exist on other hosts or an external cloud store.
-- **Safe local editing.** Agents wait for a quiet settle window (default 2 seconds) before capturing changes, preserve concurrent edits as `.conflict-<device>-<revision>` copies instead of overwriting, and defer active Git repositories until `.git/*.lock` files clear.
+- **Safe local editing.** Agents watch folders via OS file events (FSEvents on macOS), react to remote changes over SSE push streams, respect `.mirrorignore` rules, wait for a quiet settle window (default 2 seconds) before capturing changes, preserve concurrent edits as `.conflict-<device>-<revision>` copies instead of overwriting, and defer active Git repositories until `.git/*.lock` files clear.
+- **Direct peer transfers & pinned TLS.** Peers download chunks directly from online peers using short-lived HMAC grants (`X-Mirror-Grant`) with automatic fallback to the coordinator or cloud. Optional self-signed TLS pins the server's SHA-256 certificate fingerprint inside `mm1:` invite keys.
 
 ## Quickstart on macOS
 
@@ -40,9 +41,16 @@ Install PostgreSQL (`initdb` and `postgres` on `PATH`) and Python 3.10+ for the 
 
 ```sh
 cargo test --workspace
+cargo test -p mirror-core --test cluster_sim
 cargo clippy --workspace --all-targets -- -D warnings
-(cd apps/desktop && pnpm build)
+(cd apps/desktop && pnpm test && pnpm build)
 python3 scripts/acceptance.py peer
+```
+
+To spin up an interactive local 3-node sandbox (`alpha/`, `beta/`, `gamma/` plus live `mm1:` invite keys) on one machine:
+
+```sh
+python3 scripts/sandbox.py
 ```
 
 To run the S3/MinIO Object Lock acceptance suite, supply a MinIO binary built from `RELEASE.2025-09-07T16-13-09Z`:

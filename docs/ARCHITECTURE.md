@@ -61,6 +61,10 @@ Every endpoint below is wrapped by `mirror_core::api::CoordinatorClient` and `Re
 | `GET /v1/repos/{id}/snapshot` | Device | Full latest catalog snapshot |
 | `GET /v1/repos/{id}/projection` | Device | Protected-only snapshot exposed to Finder File Provider |
 | `GET /v1/repos/{id}/history` | Device | Revision history (optional `?path=...` filter) |
+| `POST /v1/repos/{id}/restore` | Write / Admin | Create a new revision restoring a historical revision's manifest |
+| `POST /v1/repos/{id}/conflicts/resolve` | Write / Admin | Resolve a `.conflict-*` copy (`keep-main` or `keep-conflict`) |
+| `GET /v1/repos/{id}/events` | Device | Real-time SSE push stream for commits, restores, and resolutions |
+| `GET /v1/repos/{id}/chunk-sources/{rev}` | Device | Online peer URLs and short-lived HMAC `X-Mirror-Grant` tokens |
 | `POST /v1/repos/{id}/commit` | Write / Admin | Idempotent proposal commit with conflict copy preservation |
 | `POST /v1/repos/{id}/chunks/{digest}` | Write / Admin | Stage a verified chunk directly (used by writable File Provider) |
 | `GET /v1/repos/{id}/objects/{rev}/{digest}` | Device | Fetch a verified chunk from live peers, staging store, or cloud |
@@ -82,8 +86,8 @@ Every endpoint below is wrapped by `mirror_core::api::CoordinatorClient` and `Re
 
 All frontend calls go through `apps/desktop/src/lib/tauri.ts`:
 
-- **Dashboard & settings:** `get_dashboard`, `set_paused`, `save_settings`, `discover_lan_peers`, `pick_folder`
-- **Mirrors:** `share_folder`, `join_repository`, `upsert_group`, `remove_group`, `disconnect_mirror`, `connect_mirror`, `destroy_mirror_materialize`, `destroy_mirror_delete`, `get_repo_availability`
+- **Dashboard & settings:** `get_dashboard`, `set_paused`, `save_settings`, `discover_lan_peers`, `pick_folder`, `run_chunk_gc`
+- **Mirrors:** `share_folder`, `join_repository`, `upsert_group`, `remove_group`, `disconnect_mirror`, `connect_mirror`, `destroy_mirror_materialize`, `destroy_mirror_delete`, `get_repo_availability`, `get_repo_history`, `restore_file_revision`, `resolve_conflict`
 - **Invites & members:** `create_repo_invite`, `list_repo_invites`, `revoke_repo_invite`, `list_live_members`, `update_live_member`, `upsert_membership`, `remove_membership`
 - **macOS extensions:** `get_extension_health`, `setup_macos_extensions`, `open_extension_settings`
 

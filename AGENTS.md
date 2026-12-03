@@ -83,12 +83,12 @@ All panels and modals MUST build from the shared component catalog instead of wr
 Run the checks that cover your changes before committing:
 
 ```sh
-# Rust core, CLI, and Tauri backend
+# Rust core, CLI, multi-node chaos simulator, and Tauri backend
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Desktop frontend
-(cd apps/desktop && pnpm build)
+# Desktop frontend unit tests and production build
+(cd apps/desktop && pnpm test && pnpm build)
 
 # Unified signed macOS bundle (when touching macos/, scripts/, or tauri.conf.json)
 ./scripts/build_macos_app.sh --debug --install
