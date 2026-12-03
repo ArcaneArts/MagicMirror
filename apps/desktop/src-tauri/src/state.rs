@@ -1,8 +1,9 @@
 use anyhow::Result;
 use mirror_core::agent::random_id;
+use mirror_core::api::CoordinatorClient;
 use mirror_core::coordinator::DEFAULT_REPO_ID;
-use mirror_core::http_util::{detect_lan_ip, local_host_id, valid_endpoint_url, Client};
-use mirror_core::model::{ActivityEvent, RepoActivity, Snapshot};
+use mirror_core::http_util::{detect_lan_ip, local_host_id, valid_endpoint_url};
+use mirror_core::model::ActivityEvent;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -485,7 +486,7 @@ pub async fn fetch_live_status(
         };
     }
 
-    let client = Client::new(&coord_url, token);
+    let api = CoordinatorClient::new(&coord_url, token);
     let mut repo_ids: Vec<String> = groups
         .iter()
         .filter(|g| g.remote_server.is_empty() && !g.repo_id.is_empty())
@@ -510,19 +511,8 @@ pub async fn fetch_live_status(
     let mut last_err = None;
 
     for repo_id in repo_ids {
-        let snap_route = if repo_id == DEFAULT_REPO_ID {
-            "/v1/snapshot".to_string()
-        } else {
-            format!("/v1/repos/{}/snapshot", repo_id)
-        };
-        let proj_route = if repo_id == DEFAULT_REPO_ID {
-            "/v1/projection".to_string()
-        } else {
-            format!("/v1/repos/{}/projection", repo_id)
-        };
-        let act_route = format!("/v1/repos/{}/activity", repo_id);
-
-        let head: Snapshot = match client.get_json(&snap_route).await {
+        let repo_api = api.repo(&repo_id);
+        let head = match repo_api.snapshot().await {
             Ok(s) => {
                 any_connected = true;
                 s
@@ -533,11 +523,11 @@ pub async fn fetch_live_status(
             }
         };
         max_seq = max_seq.max(head.sequence);
-        let projection = client.get_json::<Snapshot>(&proj_route).await.ok();
+        let projection = repo_api.projection().await.ok();
         if projection.is_some() {
             any_projection = true;
         }
-        if let Ok(act) = client.get_json::<RepoActivity>(&act_route).await {
+        if let Ok(act) = repo_api.activity().await {
             active_peers = active_peers.max(act.active_peers);
             bytes_served = bytes_served.max(act.bytes_served);
             recent_events.extend(act.recent);
@@ -684,7 +674,7 @@ mod tests {
     #[tokio::test]
     async fn test_fetch_live_status_parses_snapshot_projection_and_conflicts() {
         use axum::{routing::get, Json, Router};
-        use mirror_core::model::{hash_bytes, Entry, Manifest};
+        use mirror_core::model::{hash_bytes, Entry, Manifest, Snapshot};
         use std::collections::BTreeMap;
         use tokio::net::TcpListener;
 
