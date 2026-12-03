@@ -15,7 +15,7 @@ targets:
   MagicMirror:
     type: application
     platform: macOS
-    sources: [App, Shared]
+    sources: [App, Shared, HostShared]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: art.arcane.magicmirror
@@ -86,7 +86,7 @@ targets:
   MirrorFPHelper:
     type: tool
     platform: macOS
-    sources: [Helper, Shared]
+    sources: [Helper, Shared, HostShared]
     settings:
       base:
         PRODUCT_NAME: mirror-fp-helper

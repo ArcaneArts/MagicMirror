@@ -13,9 +13,11 @@
 		49E63BAF70678F43227B4432 /* MirrorProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81251714310BCC396089090D /* MirrorProvider.swift */; };
 		4C60885A43A2FE1E66BCAE36 /* FinderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A03CC6D475F2A626A2B0842 /* FinderSync.swift */; };
 		4CC1A35BE0218BBBCACD68C1 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B71019C42B2AB9051B30659 /* FileProvider.framework */; };
+		66215ECA78D58206B893B0A2 /* DomainOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E56C0A7FF5D24EDEC77DE33 /* DomainOperations.swift */; };
 		734D0D069BE98F5C49A0494E /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49679949D778D491CD5AF702 /* Catalog.swift */; };
 		853D538B17B03D92E829E4AA /* MirrorFPHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 978FE33CD4FAF38BB16AE07A /* MirrorFPHelper.swift */; };
 		8A072580E133AD57E99381CF /* MirrorProvider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 8858FDA5809B34943E931DEE /* MirrorProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D4606DBF8B7F3DDDD984F8C7 /* DomainOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E56C0A7FF5D24EDEC77DE33 /* DomainOperations.swift */; };
 		E49096CF5C4FD42FC7CDEFF4 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B71019C42B2AB9051B30659 /* FileProvider.framework */; };
 		E82ED6E6AA10F010DE8125EE /* MirrorApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D857B9EDE399011BEBFD63AF /* MirrorApp.swift */; };
 		E9B66FB95D34A6F112740309 /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49679949D778D491CD5AF702 /* Catalog.swift */; };
@@ -58,6 +60,7 @@
 		1A03CC6D475F2A626A2B0842 /* FinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderSync.swift; sourceTree = "<group>"; };
 		3AEEB1D31DEB1193B5D734CF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		49679949D778D491CD5AF702 /* Catalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
+		4E56C0A7FF5D24EDEC77DE33 /* DomainOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainOperations.swift; sourceTree = "<group>"; };
 		68904CAB593294E2BF7D02B8 /* MirrorFinderSync.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MirrorFinderSync.entitlements; sourceTree = "<group>"; };
 		725BB09BD27ABCA7DAD0D780 /* MirrorFPHelper.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MirrorFPHelper.entitlements; sourceTree = "<group>"; };
 		7E2646B53C7A61B358B54DDA /* MagicMirror.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MagicMirror.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -108,6 +111,7 @@
 				9ED8E32A878B73AB10B15531 /* App */,
 				309C092C33CBE0F9FF71A0B9 /* FinderSync */,
 				7D0180CF3317586A3C38056D /* Helper */,
+				F4CEF822530A6CC4E0BEDCDB /* HostShared */,
 				6C57B028D41C98968DA36333 /* Provider */,
 				4F08636D45F60F4E2F8D3918 /* Shared */,
 				38A865536165AB51EFE67E98 /* Frameworks */,
@@ -180,6 +184,14 @@
 				8858FDA5809B34943E931DEE /* MirrorProvider.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		F4CEF822530A6CC4E0BEDCDB /* HostShared */ = {
+			isa = PBXGroup;
+			children = (
+				4E56C0A7FF5D24EDEC77DE33 /* DomainOperations.swift */,
+			);
+			path = HostShared;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -310,6 +322,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E9B66FB95D34A6F112740309 /* Catalog.swift in Sources */,
+				66215ECA78D58206B893B0A2 /* DomainOperations.swift in Sources */,
 				E82ED6E6AA10F010DE8125EE /* MirrorApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -319,6 +332,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				734D0D069BE98F5C49A0494E /* Catalog.swift in Sources */,
+				D4606DBF8B7F3DDDD984F8C7 /* DomainOperations.swift in Sources */,
 				853D538B17B03D92E829E4AA /* MirrorFPHelper.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
