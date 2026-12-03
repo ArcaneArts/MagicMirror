@@ -38,6 +38,8 @@ targets:
     dependencies:
       - target: MirrorProvider
         embed: true
+      - target: MirrorFinderSync
+        embed: true
   MirrorProvider:
     type: app-extension
     platform: macOS
@@ -60,3 +62,24 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MirrorProvider
     dependencies:
       - sdk: FileProvider.framework
+  MirrorFinderSync:
+    type: app-extension
+    platform: macOS
+    sources: [FinderSync]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.magicmirror.findersync
+        CODE_SIGN_ENTITLEMENTS: FinderSync/MirrorFinderSync.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: FinderSync/Info.plist
+      properties:
+        CFBundleDisplayName: Magic Mirror Finder
+        MirrorGroup: $(MIRROR_APP_GROUP)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.FinderSync
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FinderSync
+    dependencies:
+      - sdk: FinderSync.framework

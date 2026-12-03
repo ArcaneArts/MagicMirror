@@ -61,10 +61,22 @@ python3 scripts/acceptance.py minio --minio-bin /path/to/minio
 - [ ] **Google Cloud Storage (GCS):** Configure `GCS Bucket` and `GCS OAuth Bearer Token` (or CLI `--gcs-bucket` with `MIRROR_GCS_TOKEN`). Confirm objects are written with `ifGenerationMatch=0` and `temporaryHold: true`, verified before offload, and readable with Computer A offline.
 - [ ] **Multi-Backend Fan-Out:** Configure BOTH S3 and GCS simultaneously -> verify writes replicate to both and reads fail over seamlessly if one backend is degraded.
 
-## 4. Writable Finder Domain & Finder Services Menu
+## 4. Finder Right-Click `Magic Mirror >` Menu, Disconnect/Connect & Destroy
 
-- [ ] **Finder Services ("Add to Magic Mirror"):** Right-click any folder in Finder -> **Services -> Add to Magic Mirror** -> verify `Magic Mirror.app` opens with that folder pre-selected without moving or modifying the folder.
-- [ ] **Writable File Provider (Experimental):** Register a domain with a write-enabled device token and `Writable Finder domain` toggled on -> create, edit, and delete a file inside Finder -> verify chunks upload via `/v1/repos/{id}/chunks/{digest}` and commit cleanly to the coordinator.
+Enable the embedded Finder Sync extension after installing `Magic Mirror.app` into `~/Applications`:
+```sh
+pluginkit -a "$HOME/Applications/Magic Mirror.app/Contents/PlugIns/MirrorFinderSync.appex"
+pluginkit -e use -i art.arcane.magicmirror.findersync
+```
+
+- [ ] **Right-click any folder -> `Magic Mirror > Create Seed Mirror`**: Creates a seed mirror defaulted to the folder's basename, starts syncing, and copies the `mm1:` invite key.
+- [ ] **Right-click any empty folder -> `Magic Mirror > Create Mirror…`**: Opens the tray UI modal pre-filled with the folder path and folder basename + key input. Pasting an `mm1:` key and saving mounts the on-demand cloud placeholders with native Finder cloud download icons.
+- [ ] **Right-click a mirrored folder -> `Magic Mirror > Disconnect`**: Stops all peer/coordinator networking (`503` on peer chunks) while continuing local change indexing; badge updates to disconnected.
+- [ ] **Right-click a disconnected mirror -> `Magic Mirror > Connect`**: Reconnects and immediately syncs locally indexed changes.
+- [ ] **Right-click a mirrored folder -> `Magic Mirror > Destroy…`**: Opens the tray confirmation dialog with:
+  1. **Materialize & Remove Connection** — downloads all available files from peers/cloud, removes the mirror connection, and keeps local files intact without affecting peers.
+  2. **Disconnect & Delete** — disconnects first so peers are unaffected, then deletes the local folder.
+- [ ] **Writable File Provider (Experimental)**: Register a domain with a write-enabled device token and `Writable Finder domain` toggled on -> create, edit, and delete a file inside Finder -> verify chunks upload via `/v1/repos/{id}/chunks/{digest}` and commit cleanly to the coordinator.
 
 ## 5. Git Repositories & Build Churn
 
