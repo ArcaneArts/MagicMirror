@@ -46,6 +46,10 @@ pub struct SyncGroup {
     pub role: String,
     #[serde(default)]
     pub finder_domain_id: String,
+    #[serde(default)]
+    pub finder_mount_path: String,
+    #[serde(default)]
+    pub disconnected: bool,
 }
 
 fn default_repo_id() -> String {
@@ -298,6 +302,23 @@ impl StateStore {
         Ok(self.state.clone())
     }
 
+    pub fn set_group_disconnected(&mut self, id: &str, disconnected: bool) -> Result<DesktopState> {
+        if let Some(group) = self.state.groups.iter_mut().find(|g| g.id == id) {
+            group.disconnected = disconnected;
+        }
+        self.persist()?;
+        Ok(self.state.clone())
+    }
+
+    pub fn find_group_by_path(&self, raw_path: &str) -> Option<SyncGroup> {
+        let needle = normalize_path_str(raw_path);
+        self.state.groups.iter().find(|g| {
+            let root = normalize_path_str(&g.root_path);
+            let mount = normalize_path_str(&g.finder_mount_path);
+            (!root.is_empty() && root == needle) || (!mount.is_empty() && mount == needle)
+        }).cloned()
+    }
+
     pub fn save_settings(&mut self, settings: AppSettings) -> Result<DesktopState> {
         self.state.settings = settings;
         self.enforce_safety_floors();
@@ -335,6 +356,93 @@ impl StateStore {
     #[allow(dead_code)]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayBridgeMirror {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub finder_mount_path: String,
+    pub mode: String,
+    pub disconnected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayBridgeConfig {
+    pub ipc_url: String,
+    pub ipc_token: String,
+    pub mirrors: Vec<TrayBridgeMirror>,
+}
+
+pub fn normalize_path_str(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        dirs::home_dir()
+            .map(|h| h.join(rest).to_string_lossy().to_string())
+            .unwrap_or_else(|| trimmed.to_string())
+    } else {
+        trimmed.to_string()
+    };
+    fs::canonicalize(&expanded)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(expanded)
+}
+
+/// Publish `tray-bridge.json` to both Application Support and any macOS App Group containers
+/// matching `*.art.arcane.magicmirror` so Finder Sync can read mirror states and dispatch actions.
+pub fn write_tray_bridge(ipc_url: &str, ipc_token: &str, state: &DesktopState) {
+    let payload = TrayBridgeConfig {
+        ipc_url: ipc_url.to_string(),
+        ipc_token: ipc_token.to_string(),
+        mirrors: state
+            .groups
+            .iter()
+            .map(|g| TrayBridgeMirror {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                path: normalize_path_str(&g.root_path),
+                finder_mount_path: normalize_path_str(&g.finder_mount_path),
+                mode: g.mode.clone(),
+                disconnected: g.disconnected,
+            })
+            .collect(),
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
+        return;
+    };
+    let mut targets = vec![StateStore::default_dir().join("tray-bridge.json")];
+    if let Some(home) = dirs::home_dir() {
+        let group_root = home.join("Library/Group Containers");
+        if let Ok(entries) = fs::read_dir(&group_root) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.ends_with(".art.arcane.magicmirror") {
+                        targets.push(entry.path().join("tray-bridge.json"));
+                    }
+                }
+            }
+        }
+    }
+    for path in targets {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &bytes).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            }
+            let _ = fs::rename(&tmp, &path);
+        }
     }
 }
 
@@ -519,10 +627,15 @@ mod tests {
                 peer_secret: String::new(),
                 role: "admin".into(),
                 finder_domain_id: String::new(),
+                finder_mount_path: String::new(),
+                disconnected: false,
             })
             .unwrap();
         let grp = state.groups.iter().find(|g| g.id == "grp-zero").unwrap();
         assert_eq!(grp.min_independent_copies, 1, "must enforce offload floor >= 1");
+
+        store.set_group_disconnected("grp-zero", true).unwrap();
+        assert!(store.find_group_by_path("/tmp/test").unwrap().disconnected);
 
         store
             .upsert_membership(Membership {

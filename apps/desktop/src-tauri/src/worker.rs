@@ -1,16 +1,19 @@
 use crate::state::{DesktopState, StateStore, SyncGroup};
 use anyhow::{bail, Result};
-use mirror_core::agent::{random_id, Agent};
+use mirror_core::agent::{materialize_repo_to_dir, random_id, Agent};
 use mirror_core::coordinator::Coordinator;
 use mirror_core::discovery::run_beacon;
 use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
 use mirror_core::http_util::{detect_lan_ip, Client, Device};
-use mirror_core::model::{CreateInviteRequest, CreateInviteResponse, CreateRepoRequest};
+use mirror_core::model::{
+    CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, MaterializeReport,
+};
 use mirror_core::s3::{s3_eligible_for_external_placement, S3Store};
 use mirror_core::storage::MultiRetainedStore;
-use mirror_core::store::RetainedStore;
+use mirror_core::store::{LocalStore, RetainedStore};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -18,6 +21,7 @@ use tokio::sync::{watch, Mutex};
 
 struct RunningAgent {
     shutdown: watch::Sender<bool>,
+    disconnected: Arc<AtomicBool>,
 }
 
 struct RunningCoordinator {
@@ -180,10 +184,16 @@ impl WorkerManager {
             }
         }
 
-        // Start missing agents.
+        // Start missing agents and update disconnected flags on already-running agents.
         for (id, group) in wanted {
-            let already_running = self.agents.lock().await.contains_key(&id);
-            if already_running {
+            let existing_flag = self
+                .agents
+                .lock()
+                .await
+                .get(&id)
+                .map(|r| r.disconnected.clone());
+            if let Some(flag) = existing_flag {
+                flag.store(group.disconnected, Ordering::Relaxed);
                 continue;
             }
             if let Err(err) = self.start_agent_for_group(state, &group).await {
@@ -191,6 +201,55 @@ impl WorkerManager {
             }
         }
         Ok(())
+    }
+
+    pub async fn stop_group_agent(&self, group_id: &str) {
+        if let Some(running) = self.agents.lock().await.remove(group_id) {
+            running.disconnected.store(true, Ordering::Relaxed);
+            let _ = running.shutdown.send(true);
+        }
+    }
+
+    pub async fn materialize_group(
+        &self,
+        state: &DesktopState,
+        group: &SyncGroup,
+    ) -> Result<MaterializeReport> {
+        let dest = expand_tilde(&group.root_path);
+        if dest.as_os_str().is_empty() {
+            bail!("mirror has no local destination folder");
+        }
+        // If destination is a symlink to CloudStorage, replace it with a real folder so files live locally.
+        if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+            if meta.file_type().is_symlink() {
+                std::fs::remove_file(&dest)?;
+                std::fs::create_dir_all(&dest)?;
+            }
+        }
+        let (server_url, token) = if group.remote_server.is_empty() {
+            (
+                format!("http://127.0.0.1:{}", state.settings.coordinator_port),
+                state.local_admin_secret.clone(),
+            )
+        } else {
+            (group.remote_server.clone(), group.device_secret.clone())
+        };
+        let state_dir = self.data_dir.join("agents").join(&group.id);
+        let store = LocalStore::new(state_dir.join("chunks"));
+        let staging = state_dir.join("materialize-stage");
+        materialize_repo_to_dir(
+            &group.repo_id,
+            &Client::new(&server_url, token),
+            &store,
+            &staging,
+            &dest,
+        )
+        .await
+    }
+
+    pub fn remove_group_state_dir(&self, group_id: &str) {
+        let state_dir = self.data_dir.join("agents").join(group_id);
+        let _ = std::fs::remove_dir_all(state_dir);
     }
 
     async fn start_agent_for_group(&self, state: &DesktopState, group: &SyncGroup) -> Result<()> {
@@ -279,6 +338,8 @@ impl WorkerManager {
             Duration::from_secs(state.settings.quiet_settle_seconds.max(1) as u64),
             state.settings.quiesced_git_enabled,
         )?;
+        agent.set_disconnected(group.disconnected);
+        let disconnected_flag = agent.disconnected_flag();
         let peer_router = agent.peer_router();
         let (tx, rx) = watch::channel(false);
         let mut http_rx = rx.clone();
@@ -295,10 +356,13 @@ impl WorkerManager {
             }
         });
 
-        self.agents
-            .lock()
-            .await
-            .insert(group.id.clone(), RunningAgent { shutdown: tx });
+        self.agents.lock().await.insert(
+            group.id.clone(),
+            RunningAgent {
+                shutdown: tx,
+                disconnected: disconnected_flag,
+            },
+        );
         tracing::info!(group = %group.id, repo = %group.repo_id, "started embedded sync agent");
         Ok(())
     }
@@ -375,24 +439,15 @@ pub fn sanitize_id(raw: &str) -> String {
 }
 
 /// Register a macOS File Provider domain via the signed Swift `Magic Mirror.app` if installed.
+/// Returns `(domain_uuid, mounted_cloud_storage_path)`.
 pub fn register_macos_finder_domain(
     server: &str,
     token: &str,
     repo_id: &str,
     label: &str,
     writable: bool,
-) -> Result<String> {
-    let candidates = [
-        dirs::home_dir().map(|h| h.join("Applications/Magic Mirror.app")),
-        Some(PathBuf::from("/Applications/Magic Mirror.app")),
-    ];
-    let Some(app) = candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.join("Contents/MacOS/Magic Mirror").is_file())
-    else {
-        bail!("Signed Magic Mirror.app File Provider host not found in ~/Applications or /Applications. Build and install macos/ first.");
-    };
+) -> Result<(String, String)> {
+    let app = find_macos_fp_app()?;
     let domain_uuid = uuid_v4_like();
     let cfg = serde_json::json!({
         "server": server,
@@ -433,7 +488,84 @@ pub fn register_macos_finder_domain(
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    Ok(domain_uuid)
+    let root_out = std::process::Command::new(app.join("Contents/MacOS/Magic Mirror"))
+        .args(["--qa", "root", &domain_uuid])
+        .output();
+    let mount_path = root_out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    Ok((domain_uuid, mount_path))
+}
+
+pub fn unregister_macos_finder_domain(domain_uuid: &str) {
+    if domain_uuid.is_empty() {
+        return;
+    }
+    if let Ok(app) = find_macos_fp_app() {
+        let _ = std::process::Command::new(app.join("Contents/MacOS/Magic Mirror"))
+            .args(["--qa", "remove", domain_uuid])
+            .output();
+    }
+}
+
+fn find_macos_fp_app() -> Result<PathBuf> {
+    let candidates = [
+        dirs::home_dir().map(|h| h.join("Applications/Magic Mirror.app")),
+        Some(PathBuf::from("/Applications/Magic Mirror.app")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("Contents/MacOS/Magic Mirror").is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Signed Magic Mirror.app File Provider host not found in ~/Applications or /Applications."
+            )
+        })
+}
+
+pub fn link_empty_dir_to_mount(folder: &str, mount_path: &str) {
+    if folder.is_empty() || mount_path.is_empty() {
+        return;
+    }
+    let dir = expand_tilde(folder);
+    let is_empty = std::fs::read_dir(&dir)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false);
+    if is_empty && std::fs::remove_dir(&dir).is_ok() {
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(mount_path, &dir);
+        }
+    }
+}
+
+pub fn safe_delete_local_folder(raw_path: &str) -> Result<()> {
+    let path = expand_tilde(raw_path);
+    if path.as_os_str().is_empty() || path == std::path::Path::new("/") {
+        bail!("refusing to delete root path");
+    }
+    if let Some(home) = dirs::home_dir() {
+        if path == home {
+            bail!("refusing to delete home directory");
+        }
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            std::fs::remove_file(&path)?;
+        }
+        Ok(meta) if meta.is_dir() => {
+            std::fs::remove_dir_all(&path)?;
+        }
+        Ok(_) => {
+            std::fs::remove_file(&path)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 fn uuid_v4_like() -> String {
