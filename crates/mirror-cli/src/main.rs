@@ -1,10 +1,17 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use mirror_core::agent::{materialize, Agent};
-use mirror_core::coordinator::Coordinator;
-use mirror_core::http_util::{valid_loopback_url, Client, Device};
-use mirror_core::model::{Digest, Entry, Snapshot};
+use mirror_core::agent::{materialize_for_repo, Agent};
+use mirror_core::coordinator::{Coordinator, DEFAULT_REPO_ID};
+use mirror_core::gcs::{gcs_eligible_for_external_placement, GcsStore, DEFAULT_GCS_ENDPOINT};
+use mirror_core::http_util::{
+    detect_lan_ip, local_host_id, valid_endpoint_url, valid_loopback_url, Client, Device,
+};
+use mirror_core::model::{
+    CreateInviteRequest, CreateInviteResponse, CreateRepoRequest, Digest, Entry, InviteToken,
+    JoinRequest, JoinResponse, MemberView, RepoActivity, RepoConfig, Snapshot,
+};
 use mirror_core::s3::{s3_eligible_for_external_placement, S3Store};
+use mirror_core::storage::MultiRetainedStore;
 use mirror_core::store::{sync_directory, LocalStore, RetainedStore};
 use std::fs;
 use std::io::{Seek, SeekFrom};
@@ -28,21 +35,37 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1:8100")]
         listen: String,
         #[arg(long)]
-        devices: PathBuf,
+        devices: Option<PathBuf>,
+        #[arg(long, help = "SQLite DB path (alternative to MIRROR_POSTGRES_DSN)")]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "", help = "URL advertised in generated mm1: invite keys")]
+        advertise: String,
+        #[arg(long = "allow-lan", default_value_t = false)]
+        allow_lan: bool,
         #[arg(long, default_value = "")]
         s3: String,
         #[arg(long, default_value = "")]
         bucket: String,
         #[arg(long = "s3-external", default_value_t = false)]
         s3_external: bool,
+        #[arg(long = "gcs-bucket", default_value = "")]
+        gcs_bucket: String,
+        #[arg(long = "gcs-endpoint", default_value = "")]
+        gcs_endpoint: String,
+        #[arg(long = "gcs-external", default_value_t = false)]
+        gcs_external: bool,
     },
     Agent {
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
         #[arg(long)]
         root: PathBuf,
         #[arg(long)]
         state: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8101")]
         listen: String,
+        #[arg(long = "allow-lan", default_value_t = false)]
+        allow_lan: bool,
         #[arg(long, default_value = "http://127.0.0.1:8100")]
         server: String,
         #[arg(long, default_value = "2s")]
@@ -60,10 +83,14 @@ enum Commands {
     Status {
         #[arg(long, default_value = "http://127.0.0.1:8100")]
         server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
     },
     Protect {
         #[arg(long, default_value = "http://127.0.0.1:8100")]
         server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
         #[arg(long, default_value = "")]
         path: String,
         #[arg(long, default_value = "")]
@@ -72,12 +99,74 @@ enum Commands {
     Fetch {
         #[arg(long, default_value = "http://127.0.0.1:8100")]
         server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
         #[arg(long)]
         path: String,
         #[arg(long)]
         out: PathBuf,
         #[arg(long)]
         state: PathBuf,
+    },
+    Repo {
+        #[command(subcommand)]
+        action: RepoCommands,
+    },
+    Invite {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
+        #[arg(long, default_value = "read")]
+        role: String,
+        #[arg(long, default_value_t = 86400)]
+        ttl: i64,
+        #[arg(long, default_value_t = 10)]
+        max_uses: u32,
+        #[arg(long, default_value = "")]
+        advertise: String,
+    },
+    Join {
+        #[arg(long)]
+        key: String,
+        #[arg(long = "device-id")]
+        device_id: String,
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long, default_value = "member")]
+        principal: String,
+        #[arg(long, default_value = "")]
+        peer: String,
+    },
+    Members {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
+    },
+    Activity {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long, default_value = DEFAULT_REPO_ID)]
+        repo: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCommands {
+    List {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+    },
+    Create {
+        #[arg(long, default_value = "http://127.0.0.1:8100")]
+        server: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long = "min-copies", default_value_t = 1)]
+        min_copies: u32,
     },
 }
 
@@ -110,32 +199,93 @@ async fn run() -> Result<()> {
         Commands::Coordinator {
             listen,
             devices,
+            db,
+            advertise,
+            allow_lan,
             s3,
             bucket,
             s3_external,
+            gcs_bucket,
+            gcs_endpoint,
+            gcs_external,
         } => {
-            let data = fs::read(&devices)?;
-            let devices: Vec<Device> = serde_json::from_slice(&data)?;
-            let cloud: Option<Arc<dyn RetainedStore>> = if !s3.is_empty() {
-                Some(Arc::new(open_s3(&s3, &bucket)?))
-            } else {
-                None
+            let device_list: Vec<Device> = match devices {
+                Some(path) => serde_json::from_slice(&fs::read(&path)?)?,
+                None => Vec::new(),
             };
-            let mut independent = s3_external && s3_eligible_for_external_placement(&s3);
-            if simulated_external(&s3) {
-                independent = true;
-                tracing::warn!("QA build: external placement is simulated on the same host");
+            let mut cloud_backends: Vec<(String, Arc<dyn RetainedStore>)> = Vec::new();
+            let mut independent = false;
+            if !s3.is_empty() {
+                cloud_backends.push(("s3".into(), Arc::new(open_s3(&s3, &bucket)?)));
+                if s3_external && s3_eligible_for_external_placement(&s3) {
+                    independent = true;
+                }
+                if simulated_external(&s3) {
+                    independent = true;
+                    tracing::warn!("QA build: external placement is simulated on the same host");
+                }
             }
-            let dsn = required_env("MIRROR_POSTGRES_DSN")?;
+            if !gcs_bucket.is_empty() {
+                let gcs_ep = if gcs_endpoint.is_empty() {
+                    DEFAULT_GCS_ENDPOINT.to_string()
+                } else {
+                    gcs_endpoint.clone()
+                };
+                let token = std::env::var("MIRROR_GCS_TOKEN").unwrap_or_default();
+                cloud_backends.push(("gcs".into(), Arc::new(GcsStore::open(&gcs_ep, &gcs_bucket, &token)?)));
+                if gcs_external && gcs_eligible_for_external_placement(&gcs_ep) {
+                    independent = true;
+                }
+                if simulated_external(&gcs_ep) {
+                    independent = true;
+                    tracing::warn!("QA build: GCS external placement is simulated on the same host");
+                }
+            }
+            let cloud: Option<Arc<dyn RetainedStore>> = match cloud_backends.len() {
+                0 => None,
+                1 => Some(cloud_backends.into_iter().next().unwrap().1),
+                _ => Some(Arc::new(MultiRetainedStore::new(cloud_backends)?)),
+            };
             let peer_secret = std::env::var("MIRROR_PEER_SECRET").unwrap_or_default();
-            let coordinator =
-                Coordinator::open(&dsn, devices, peer_secret, cloud, independent).await?;
-            serve(&listen, coordinator.router(), None).await
+            let coordinator = if let Some(sqlite_path) = db {
+                let staging = sqlite_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("staging-chunks");
+                let port = listen
+                    .rsplit(':')
+                    .next()
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(8100);
+                let adv = if advertise.is_empty() {
+                    match detect_lan_ip() {
+                        Some(ip) if allow_lan => format!("http://{}:{}", ip, port),
+                        _ => format!("http://127.0.0.1:{}", port),
+                    }
+                } else {
+                    advertise
+                };
+                Coordinator::open_sqlite(
+                    sqlite_path,
+                    staging,
+                    device_list,
+                    peer_secret,
+                    cloud,
+                    independent,
+                    adv,
+                )?
+            } else {
+                let dsn = required_env("MIRROR_POSTGRES_DSN")?;
+                Coordinator::open(&dsn, device_list, peer_secret, cloud, independent).await?
+            };
+            serve(&listen, allow_lan, coordinator.router(), None).await
         }
         Commands::Agent {
+            repo,
             root,
             state,
             listen,
+            allow_lan,
             server,
             quiet,
             quiesced_git,
@@ -143,7 +293,8 @@ async fn run() -> Result<()> {
             let quiet_duration = parse_duration(&quiet)?;
             let peer_secret = std::env::var("MIRROR_PEER_SECRET").unwrap_or_default();
             let device_secret = std::env::var("MIRROR_DEVICE_SECRET").unwrap_or_default();
-            let mut agent = Agent::open(
+            let mut agent = Agent::open_for_repo(
+                &repo,
                 &root,
                 &state,
                 peer_secret,
@@ -154,6 +305,7 @@ async fn run() -> Result<()> {
             let router = agent.peer_router();
             serve(
                 &listen,
+                allow_lan,
                 router,
                 Some(Box::new(move |rx| {
                     Box::pin(async move { agent.run(rx, Duration::from_millis(250)).await })
@@ -166,38 +318,40 @@ async fn run() -> Result<()> {
             tokio::time::timeout(Duration::from_secs(10), store.initialize()).await??;
             Ok(())
         }
-        Commands::Status { server } => {
+        Commands::Status { server, repo } => {
             let client = build_client(&server)?;
-            let snapshot: Snapshot = client.get_json("/v1/snapshot").await?;
+            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
             println!("{}", serde_json::to_string(&snapshot)?);
             Ok(())
         }
         Commands::Protect {
             server,
+            repo,
             path,
             revision,
         } => {
             let client = build_client(&server)?;
             if !revision.is_empty() {
-                return show_protection(&client, &revision).await;
+                return show_protection(&client, &repo, &revision).await;
             }
-            let snapshot: Snapshot = client.get_json("/v1/snapshot").await?;
+            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
             let Some(entry) = snapshot.entries.get(&path) else {
                 bail!("no current file at that path");
             };
             if entry.manifest.is_none() {
                 bail!("no current file at that path");
             }
-            show_protection(&client, &entry.revision).await
+            show_protection(&client, &repo, &entry.revision).await
         }
         Commands::Fetch {
             server,
+            repo,
             path,
             out,
             state,
         } => {
             let client = build_client(&server)?;
-            let snapshot: Snapshot = client.get_json("/v1/snapshot").await?;
+            let snapshot: Snapshot = client.get_json(&repo_route(&repo, "snapshot")).await?;
             let Some(entry) = snapshot.entries.get(&path) else {
                 bail!("no current file at that path");
             };
@@ -206,7 +360,8 @@ async fn run() -> Result<()> {
             };
             fs::create_dir_all(&state)?;
             let _ = fs::set_permissions(&state, fs::Permissions::from_mode(0o700));
-            let mut file = materialize(
+            let mut file = materialize_for_repo(
+                &repo,
                 &client,
                 &LocalStore::new(state.join("chunks")),
                 &state,
@@ -215,12 +370,112 @@ async fn run() -> Result<()> {
             .await?;
             copy_new(file.as_file_mut(), &out, manifest.mode)
         }
+        Commands::Repo { action } => match action {
+            RepoCommands::List { server } => {
+                let client = build_client(&server)?;
+                let repos: Vec<RepoConfig> = client.get_json("/v1/repos").await?;
+                println!("{}", serde_json::to_string_pretty(&repos)?);
+                Ok(())
+            }
+            RepoCommands::Create {
+                server,
+                id,
+                name,
+                min_copies,
+            } => {
+                let client = build_client(&server)?;
+                let created: RepoConfig = client
+                    .post_json(
+                        "/v1/repos",
+                        &CreateRepoRequest {
+                            id,
+                            name,
+                            min_independent_copies: min_copies.max(1),
+                        },
+                    )
+                    .await?;
+                println!("{}", serde_json::to_string_pretty(&created)?);
+                Ok(())
+            }
+        },
+        Commands::Invite {
+            server,
+            repo,
+            role,
+            ttl,
+            max_uses,
+            advertise,
+        } => {
+            let client = build_client(&server)?;
+            let resp: CreateInviteResponse = client
+                .post_json(
+                    &format!("/v1/repos/{}/invites", repo),
+                    &CreateInviteRequest {
+                        role,
+                        ttl_seconds: ttl,
+                        max_uses,
+                        advertise_server: advertise,
+                    },
+                )
+                .await?;
+            println!("{}", resp.key);
+            Ok(())
+        }
+        Commands::Join {
+            key,
+            device_id,
+            name,
+            principal,
+            peer,
+        } => {
+            let token = InviteToken::decode(&key)?;
+            let resp: JoinResponse = Client::new(&token.server, "")
+                .post_json(
+                    "/v1/join",
+                    &JoinRequest {
+                        invite_code: token.invite_code,
+                        repo_id: token.repo_id,
+                        device_id,
+                        device_name: name,
+                        principal,
+                        host_id: local_host_id(),
+                        peer_url: peer,
+                    },
+                )
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            Ok(())
+        }
+        Commands::Members { server, repo } => {
+            let client = build_client(&server)?;
+            let members: Vec<MemberView> = client
+                .get_json(&format!("/v1/repos/{}/members", repo))
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&members)?);
+            Ok(())
+        }
+        Commands::Activity { server, repo } => {
+            let client = build_client(&server)?;
+            let activity: RepoActivity = client
+                .get_json(&format!("/v1/repos/{}/activity", repo))
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&activity)?);
+            Ok(())
+        }
+    }
+}
+
+fn repo_route(repo: &str, suffix: &str) -> String {
+    if repo == DEFAULT_REPO_ID {
+        format!("/v1/{}", suffix)
+    } else {
+        format!("/v1/repos/{}/{}", repo, suffix)
     }
 }
 
 fn build_client(server: &str) -> Result<Client> {
-    if !valid_loopback_url(server) {
-        bail!("coordinator must be on numeric loopback");
+    if !valid_endpoint_url(server) {
+        bail!("invalid coordinator URL");
     }
     Ok(Client::new(
         server,
@@ -228,12 +483,12 @@ fn build_client(server: &str) -> Result<Client> {
     ))
 }
 
-async fn show_protection(client: &Client, revision: &str) -> Result<()> {
+async fn show_protection(client: &Client, repo: &str, revision: &str) -> Result<()> {
     if !Digest(revision.to_string()).valid() {
         bail!("invalid revision");
     }
     let entry: Entry = client
-        .get_json(&format!("/v1/protection/{}", revision))
+        .get_json(&repo_route(repo, &format!("protection/{}", revision)))
         .await?;
     println!("{}", serde_json::to_string(&entry)?);
     Ok(())
@@ -292,9 +547,14 @@ type WorkerFn = Box<
         + Send,
 >;
 
-async fn serve(address: &str, router: axum::Router, worker: Option<WorkerFn>) -> Result<()> {
-    if !valid_loopback_url(&format!("http://{}", address)) {
-        bail!("v1 can only bind a numeric loopback address");
+async fn serve(
+    address: &str,
+    allow_lan: bool,
+    router: axum::Router,
+    worker: Option<WorkerFn>,
+) -> Result<()> {
+    if !allow_lan && !valid_loopback_url(&format!("http://{}", address)) {
+        bail!("loopback address required unless --allow-lan is set");
     }
     let listener = TcpListener::bind(address).await?;
     let local_addr = listener.local_addr()?;

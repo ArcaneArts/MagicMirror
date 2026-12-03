@@ -903,3 +903,102 @@ async fn test_sqlite_multi_repo_invite_join_and_peer_backed_finder_fetch() {
         .unwrap();
     assert_eq!(bytes.as_ref(), payload);
 }
+
+#[tokio::test]
+async fn test_gcs_store_and_multi_retained_store_failover() {
+    use crate::gcs::GcsStore;
+    use crate::storage::MultiRetainedStore;
+    use axum::extract::Query;
+    use axum::routing::patch;
+
+    #[derive(Default)]
+    struct MockGcs {
+        objects: HashMap<String, (String, Vec<u8>, bool)>,
+        gen_seq: u64,
+    }
+    let mock = Arc::new(Mutex::new(MockGcs::default()));
+
+    async fn upload(
+        State(m): State<Arc<Mutex<MockGcs>>>,
+        Query(q): Query<HashMap<String, String>>,
+        body: axum::body::Bytes,
+    ) -> Response {
+        let mut g = m.lock().unwrap();
+        let name = q.get("name").cloned().unwrap_or_default();
+        if q.get("ifGenerationMatch").map(|s| s.as_str()) == Some("0") && g.objects.contains_key(&name) {
+            return StatusCode::PRECONDITION_FAILED.into_response();
+        }
+        g.gen_seq += 1;
+        let gen_id = g.gen_seq.to_string();
+        g.objects.insert(name, (gen_id.clone(), body.to_vec(), false));
+        Json(serde_json::json!({ "generation": gen_id, "temporaryHold": false })).into_response()
+    }
+
+    async fn get_obj(
+        State(m): State<Arc<Mutex<MockGcs>>>,
+        AxumPath((_b, name)): AxumPath<(String, String)>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Response {
+        let g = m.lock().unwrap();
+        let Some((gen_id, data, hold)) = g.objects.get(&name) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if q.get("alt").map(|s| s.as_str()) == Some("media") {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .body(Body::from(data.clone()))
+                .unwrap();
+        }
+        Json(serde_json::json!({ "generation": gen_id, "temporaryHold": hold })).into_response()
+    }
+
+    async fn patch_obj(
+        State(m): State<Arc<Mutex<MockGcs>>>,
+        AxumPath((_b, name)): AxumPath<(String, String)>,
+        Json(body): Json<serde_json::Value>,
+    ) -> Response {
+        let mut g = m.lock().unwrap();
+        let Some((gen_id, _data, hold)) = g.objects.get_mut(&name) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if body.get("temporaryHold").and_then(|v| v.as_bool()) == Some(true) {
+            *hold = true;
+        }
+        Json(serde_json::json!({ "generation": gen_id, "temporaryHold": *hold })).into_response()
+    }
+
+    let app = Router::new()
+        .route("/upload/storage/v1/b/{b}/o", post(upload))
+        .route("/storage/v1/b/{b}/o/{name}", get(get_obj))
+        .route("/storage/v1/b/{b}/o/{name}", patch(patch_obj))
+        .with_state(mock);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gcs = Arc::new(
+        GcsStore::open(&format!("http://{}", addr), "test-bucket", "tok").unwrap(),
+    );
+    let fake_s3 = Arc::new(FakeRetainedStore {
+        objects: Mutex::new(HashMap::new()),
+        corrupt: Mutex::new(HashSet::new()),
+    });
+    let multi = MultiRetainedStore::new(vec![
+        ("s3".into(), fake_s3.clone()),
+        ("gcs".into(), gcs.clone()),
+    ])
+    .unwrap();
+
+    let payload = b"multi-cloud verified payload";
+    let digest = hash_bytes(payload);
+    let ver = multi.put(&digest, payload).await.unwrap();
+    assert!(ver.version.contains("s3=") && ver.version.contains("gcs="));
+    multi.verify(&digest, &ver).await.unwrap();
+
+    // Even if s3 corrupts, MultiRetainedStore fails over to GCS for reads, while verify fails closed!
+    fake_s3.corrupt.lock().unwrap().insert(digest.clone());
+    assert_eq!(multi.read(&digest, &ver).await.unwrap(), payload);
+    assert!(multi.verify(&digest, &ver).await.is_err());
+}
