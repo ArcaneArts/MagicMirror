@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root,
+.dark {
+  --background: oklch(0.145 0.005 285.82);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.18 0.006 285.88);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.18 0.006 285.88);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.76 0.14 235);
+  --primary-foreground: oklch(0.145 0.005 285.82);
+  --secondary: oklch(0.24 0.008 286.03);
+  --secondary-foreground: oklch(0.96 0 0);
+  --muted: oklch(0.23 0.006 286.03);
+  --muted-foreground: oklch(0.68 0.015 286.07);
+  --accent: oklch(0.25 0.01 286.03);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.62 0.21 25);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.28 0.008 286.03);
+  --input: oklch(0.28 0.008 286.03);
+  --ring: oklch(0.76 0.14 235);
+  --radius: 0.55rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+}

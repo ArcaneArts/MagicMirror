@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mirror-core",
     "crates/mirror-cli",
+    "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
