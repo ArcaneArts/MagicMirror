@@ -21,10 +21,10 @@ final class MirrorProvider: NSObject, NSFileProviderReplicatedExtension {
                 guard let path = mirrorPath(identifier) else { throw NSFileProviderError(.noSuchItem) }
                 let connection = try Connection.load(for: domain.identifier)
                 if identifier == .rootContainer {
-                    completionHandler(MirrorItem(path: "", record: nil, pins: connection.pins), nil)
+                    completionHandler(MirrorItem(path: "", record: nil, pins: connection.pins, writable: connection.writable), nil)
                 } else {
                     let catalog = try await connection.catalog()
-                    completionHandler(try catalog.item(at: path, pins: connection.pins), nil)
+                    completionHandler(try catalog.item(at: path, pins: connection.pins, writable: connection.writable), nil)
                 }
             } catch {
                 log.error("lookup failed: \(error.localizedDescription, privacy: .public)")
@@ -48,7 +48,7 @@ final class MirrorProvider: NSObject, NSFileProviderReplicatedExtension {
                 }
                 let connection = try Connection.load(for: domain.identifier)
                 let catalog = try await connection.catalog()
-                let item = try catalog.item(at: path, pins: connection.pins)
+                let item = try catalog.item(at: path, pins: connection.pins, writable: connection.writable)
                 guard let record = item.record, let manifest = record.manifest else {
                     throw NSFileProviderError(.noSuchItem)
                 }
@@ -74,23 +74,99 @@ final class MirrorProvider: NSObject, NSFileProviderReplicatedExtension {
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions, request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, fields, false, CocoaError(.fileWriteNoPermission))
-        return Progress(totalUnitCount: 0)
+        let progress = Progress(totalUnitCount: 1)
+        let task = Task {
+            do {
+                let connection = try Connection.load(for: domain.identifier)
+                guard connection.writable else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                guard let parent = mirrorPath(itemTemplate.parentItemIdentifier) else {
+                    throw NSFileProviderError(.noSuchItem)
+                }
+                let childPath = parent.isEmpty ? itemTemplate.filename : "\(parent)/\(itemTemplate.filename)"
+                if itemTemplate.contentType == .folder {
+                    let folder = MirrorItem(path: childPath, record: nil, pins: connection.pins, writable: true)
+                    completionHandler(folder, [], false, nil)
+                } else {
+                    guard let url else { throw CocoaError(.fileReadNoSuchFile) }
+                    let record = try await connection.uploadAndCommit(path: childPath, baseRevision: "", fileURL: url)
+                    let created = MirrorItem(path: childPath, record: record, pins: connection.pins, writable: true)
+                    completionHandler(created, [], false, nil)
+                }
+            } catch {
+                log.error("createItem failed: \(error.localizedDescription, privacy: .public)")
+                completionHandler(nil, fields, false, error)
+            }
+            progress.completedUnitCount = 1
+        }
+        progress.cancellationHandler = { task.cancel() }
+        return progress
     }
 
     func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion,
                     changedFields: NSFileProviderItemFields, contents newContents: URL?, options: NSFileProviderModifyItemOptions,
                     request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, changedFields, false, CocoaError(.fileWriteNoPermission))
-        return Progress(totalUnitCount: 0)
+        let progress = Progress(totalUnitCount: 1)
+        let task = Task {
+            do {
+                let connection = try Connection.load(for: domain.identifier)
+                guard connection.writable else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                guard let oldPath = mirrorPath(item.itemIdentifier),
+                      let parent = mirrorPath(item.parentItemIdentifier) else {
+                    throw NSFileProviderError(.noSuchItem)
+                }
+                let newPath = parent.isEmpty ? item.filename : "\(parent)/\(item.filename)"
+                let baseRev = String(decoding: version.contentVersion, as: UTF8.self)
+                if let newContents {
+                    let record = try await connection.uploadAndCommit(path: newPath, baseRevision: oldPath == newPath ? baseRev : "", fileURL: newContents)
+                    if oldPath != newPath {
+                        try? await connection.commitDelete(path: oldPath, baseRevision: baseRev)
+                    }
+                    let updated = MirrorItem(path: newPath, record: record, pins: connection.pins, writable: true)
+                    completionHandler(updated, [], false, nil)
+                } else {
+                    let catalog = try await connection.catalog()
+                    let existing = try catalog.item(at: oldPath, pins: connection.pins, writable: true)
+                    completionHandler(existing, [], false, nil)
+                }
+            } catch {
+                log.error("modifyItem failed: \(error.localizedDescription, privacy: .public)")
+                completionHandler(nil, changedFields, false, error)
+            }
+            progress.completedUnitCount = 1
+        }
+        progress.cancellationHandler = { task.cancel() }
+        return progress
     }
 
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
                     options: NSFileProviderDeleteItemOptions, request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
-        completionHandler(CocoaError(.fileWriteNoPermission))
-        return Progress(totalUnitCount: 0)
+        let progress = Progress(totalUnitCount: 1)
+        let task = Task {
+            do {
+                let connection = try Connection.load(for: domain.identifier)
+                guard connection.writable else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                guard let path = mirrorPath(identifier) else {
+                    throw NSFileProviderError(.noSuchItem)
+                }
+                let baseRev = String(decoding: version.contentVersion, as: UTF8.self)
+                try await connection.commitDelete(path: path, baseRevision: baseRev)
+                completionHandler(nil)
+            } catch {
+                log.error("deleteItem failed: \(error.localizedDescription, privacy: .public)")
+                completionHandler(error)
+            }
+            progress.completedUnitCount = 1
+        }
+        progress.cancellationHandler = { task.cancel() }
+        return progress
     }
 
     func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
@@ -117,7 +193,7 @@ final class MirrorEnumeration: NSObject, NSFileProviderEnumerator {
             do {
                 let connection = try Connection.load(for: domain)
                 let catalog = try await connection.catalog()
-                let items = catalog.items(in: container, pins: connection.pins).sorted { $0.path < $1.path }
+                let items = catalog.items(in: container, pins: connection.pins, writable: connection.writable).sorted { $0.path < $1.path }
                 let pageSize = 200
                 let offset: Int
                 if page.rawValue == NSFileProviderPage.initialPageSortedByName as Data
@@ -154,7 +230,7 @@ final class MirrorEnumeration: NSObject, NSFileProviderEnumerator {
                     return mirrorID(path)
                 }
                 observer.didDeleteItems(withIdentifiers: deleted)
-                observer.didUpdate(catalog.items(in: container, pins: connection.pins))
+                observer.didUpdate(catalog.items(in: container, pins: connection.pins, writable: connection.writable))
                 observer.finishEnumeratingChanges(upTo: catalog.anchor, moreComing: false)
             } catch {
                 observer.finishEnumeratingWithError(error)

@@ -22,6 +22,11 @@
 	<string>1</string>
 	<key>MirrorGroup</key>
 	<string>$(MIRROR_APP_GROUP)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionFileProviderSupportsEnumeration</key>

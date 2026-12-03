@@ -26,6 +26,15 @@ targets:
       properties:
         CFBundleDisplayName: Magic Mirror
         MirrorGroup: $(MIRROR_APP_GROUP)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSServices:
+          - NSMenuItem:
+              default: Add to Magic Mirror
+            NSMessage: addToMagicMirror
+            NSPortName: Magic Mirror
+            NSSendFileTypes:
+              - public.folder
     dependencies:
       - target: MirrorProvider
         embed: true
@@ -43,6 +52,8 @@ targets:
       properties:
         CFBundleDisplayName: Magic Mirror
         MirrorGroup: $(MIRROR_APP_GROUP)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionFileProviderSupportsEnumeration: true
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui

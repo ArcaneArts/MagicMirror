@@ -24,7 +24,17 @@ struct MirrorApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var refresher: Task<Void, Never>?
 
+    @objc func addToMagicMirror(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        guard let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              let folder = urls.first else {
+            return
+        }
+        NotificationCenter.default.post(name: .magicMirrorServiceFolderSelected, object: folder)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
         let args = Array(CommandLine.arguments.dropFirst())
         if args.first == "--qa" {
             Task { @MainActor in
@@ -206,6 +216,10 @@ func setPinned(domain: NSFileProviderDomain, path: String, enabled: Bool) async 
     }
 }
 
+extension Notification.Name {
+    static let magicMirrorServiceFolderSelected = Notification.Name("art.arcane.magicmirror.serviceFolderSelected")
+}
+
 struct DomainSummary {
     let sequence: UInt64
     let projectedCount: Int
@@ -217,8 +231,10 @@ struct DomainSummary {
 struct MirrorView: View {
     @State private var source: URL?
     @State private var server = "http://127.0.0.1:8100"
+    @State private var repoId = "default"
     @State private var token = ""
-    @State private var status = "Run the CLI agent on your existing folder first, then connect its collection here."
+    @State private var writable = false
+    @State private var status = "Run the Rust CLI or Tauri tray app on your folder, then connect its collection here."
     @State private var lastError: String?
     @State private var domains: [NSFileProviderDomain] = []
     @State private var selected: NSFileProviderDomainIdentifier?
@@ -238,8 +254,10 @@ struct MirrorView: View {
                         LabeledContent("Folder label (already enrolled)") {
                             Button(source?.lastPathComponent ?? "Choose folder…", action: chooseSource)
                         }
-                        TextField("Coordinator", text: $server)
-                        SecureField("Read-only device token", text: $token)
+                        TextField("Coordinator (loopback, LAN, or HTTPS)", text: $server)
+                        TextField("Repository ID", text: $repoId)
+                        SecureField("Device token", text: $token)
+                        Toggle("Writable Finder domain (experimental)", isOn: $writable)
                         Button("Add Finder domain", action: addDomain).disabled(source == nil || token.isEmpty)
                     }
                     .padding(6)
@@ -353,6 +371,12 @@ struct MirrorView: View {
             .padding(20)
         }
         .task { await refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .magicMirrorServiceFolderSelected)) { note in
+            if let folder = note.object as? URL {
+                source = folder
+                status = "Selected folder from Finder Services: \(folder.lastPathComponent). Enter coordinator details to connect."
+            }
+        }
         .onChange(of: selected) { _, _ in
             Task { await refreshSummary() }
         }
@@ -368,7 +392,7 @@ struct MirrorView: View {
     private func addDomain() {
         guard let source else { return }
         perform {
-            let connection = Connection(server: server, token: token)
+            let connection = Connection(server: server, token: token, repoId: repoId, writable: writable)
             let catalog = try await connection.catalog()
             let id = NSFileProviderDomainIdentifier(UUID().uuidString)
             try await register(domainID: id, label: "Mirror: " + source.lastPathComponent, connection: connection)

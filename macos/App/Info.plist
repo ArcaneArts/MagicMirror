@@ -22,5 +22,28 @@
 	<string>1</string>
 	<key>MirrorGroup</key>
 	<string>$(MIRROR_APP_GROUP)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Add to Magic Mirror</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>addToMagicMirror</string>
+			<key>NSPortName</key>
+			<string>Magic Mirror</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -7,11 +7,15 @@ struct Connection: Codable {
     let server: String
     let token: String
     var pins: Set<String> = []
+    var repoId: String = "default"
+    var writable: Bool = false
 
-    init(server: String, token: String, pins: Set<String> = []) {
+    init(server: String, token: String, pins: Set<String> = [], repoId: String = "default", writable: Bool = false) {
         self.server = server
         self.token = token
         self.pins = pins
+        self.repoId = repoId.isEmpty ? "default" : repoId
+        self.writable = writable
     }
 
     init(from decoder: Decoder) throws {
@@ -19,6 +23,9 @@ struct Connection: Codable {
         server = try fields.decode(String.self, forKey: .server)
         token = try fields.decode(String.self, forKey: .token)
         pins = try fields.decodeIfPresent(Set<String>.self, forKey: .pins) ?? []
+        let decodedRepo = try fields.decodeIfPresent(String.self, forKey: .repoId) ?? "default"
+        repoId = decodedRepo.isEmpty ? "default" : decodedRepo
+        writable = try fields.decodeIfPresent(Bool.self, forKey: .writable) ?? false
     }
 
     private static func configURL(for domain: NSFileProviderDomainIdentifier) throws -> URL {
@@ -44,9 +51,20 @@ struct Connection: Codable {
         if let url = try? configURL(for: domain) { try? FileManager.default.removeItem(at: url) }
     }
 
-    func request(_ route: String, queryItems: [URLQueryItem] = []) throws -> URLRequest {
-        guard var base = URLComponents(string: server), base.scheme == "http", base.host == "127.0.0.1",
-              base.port != nil, base.path.isEmpty, base.user == nil, base.fragment == nil, base.query == nil,
+    func repoRoute(_ suffix: String) -> String {
+        if repoId.isEmpty || repoId == "default" {
+            return "/v1/" + suffix
+        }
+        return "/v1/repos/\(repoId)/" + suffix
+    }
+
+    func request(_ route: String, method: String = "GET", queryItems: [URLQueryItem] = []) throws -> URLRequest {
+        let trimmed = server.hasSuffix("/") ? String(server.dropLast()) : server
+        guard var base = URLComponents(string: trimmed),
+              let scheme = base.scheme, (scheme == "http" || scheme == "https"),
+              let host = base.host, !host.isEmpty,
+              (scheme == "https" || base.port != nil),
+              base.path.isEmpty, base.user == nil, base.fragment == nil, base.query == nil,
               token.count >= 32 else {
             throw CocoaError(.fileReadInvalidFileName)
         }
@@ -58,25 +76,26 @@ struct Connection: Codable {
             throw CocoaError(.fileReadInvalidFileName)
         }
         var request = URLRequest(url: url, timeoutInterval: 25)
+        request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
 
     func catalog() async throws -> Catalog {
-        let (data, response) = try await URLSession.shared.data(for: request("/v1/projection"))
+        let (data, response) = try await URLSession.shared.data(for: request(repoRoute("projection")))
         try requireSuccess(response, body: data)
         return try JSONDecoder().decode(Catalog.self, from: data)
     }
 
     func snapshot() async throws -> Catalog {
-        let (data, response) = try await URLSession.shared.data(for: request("/v1/snapshot"))
+        let (data, response) = try await URLSession.shared.data(for: request(repoRoute("snapshot")))
         try requireSuccess(response, body: data)
         return try JSONDecoder().decode(Catalog.self, from: data)
     }
 
     func download(revision: String, manifest: Manifest, to target: URL) async throws {
         guard isDigest(revision) else { throw CocoaError(.fileReadCorruptFile) }
-        let (file, response) = try await URLSession.shared.download(for: request("/v1/files/" + revision))
+        let (file, response) = try await URLSession.shared.download(for: request(repoRoute("files/" + revision)))
         defer { try? FileManager.default.removeItem(at: file) }
         try requireSuccess(response)
         let contents = try FileHandle(forReadingFrom: file)
@@ -88,7 +107,7 @@ struct Connection: Codable {
 
     func verifyProtection(revision: String) async throws {
         guard isDigest(revision) else { throw CocoaError(.fileReadCorruptFile) }
-        let (data, response) = try await URLSession.shared.data(for: request("/v1/protection/" + revision))
+        let (data, response) = try await URLSession.shared.data(for: request(repoRoute("protection/" + revision)))
         try requireSuccess(response, body: data)
     }
 
@@ -99,15 +118,67 @@ struct Connection: Codable {
             URLQueryItem(name: "digest", value: digest),
             URLQueryItem(name: "size", value: String(size)),
         ]
-        let (data, response) = try await URLSession.shared.data(for: request("/v1/protection-match", queryItems: query))
+        let (data, response) = try await URLSession.shared.data(for: request(repoRoute("protection-match"), queryItems: query))
         try requireSuccess(response, body: data)
     }
 
-    private func requireSuccess(_ response: URLResponse, body: Data? = nil) throws {
+    func uploadAndCommit(path: String, baseRevision: String, fileURL: URL, mode: Int = 0o644) async throws -> FileRecord {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        let chunkSize = 4 * 1024 * 1024
+        var fullHash = SHA256()
+        var totalSize = 0
+        var chunks: [UploadChunk] = []
+
+        while let data = try handle.read(upToCount: chunkSize), !data.isEmpty {
+            let chunkDigest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            var uploadReq = try request("/v1/repos/\(repoId)/chunks/\(chunkDigest)", method: "POST")
+            uploadReq.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            uploadReq.httpBody = data
+            let (respData, response) = try await URLSession.shared.data(for: uploadReq)
+            try requireSuccess(response, body: respData, allowNoContent: true)
+            fullHash.update(data: data)
+            totalSize += data.count
+            chunks.append(UploadChunk(digest: chunkDigest, size: data.count))
+        }
+
+        let fileDigest = fullHash.finalize().map { String(format: "%02x", $0) }.joined()
+        let manifest = UploadManifest(digest: fileDigest, size: totalSize, mode: mode & 0o777, chunks: chunks)
+        let proposal = UploadProposal(
+            id: randomHexID(),
+            changes: [UploadChange(path: path, base: baseRevision, manifest: manifest)]
+        )
+        return try await commitProposal(proposal)
+    }
+
+    func commitDelete(path: String, baseRevision: String) async throws {
+        let proposal = UploadProposal(
+            id: randomHexID(),
+            changes: [UploadChange(path: path, base: baseRevision, manifest: nil)]
+        )
+        _ = try await commitProposal(proposal)
+    }
+
+    private func commitProposal(_ proposal: UploadProposal) async throws -> FileRecord {
+        var req = try request(repoRoute("commit"), method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(proposal)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        try requireSuccess(response, body: data)
+        let receipt = try JSONDecoder().decode(CommitReceipt.self, from: data)
+        guard let first = receipt.result.first else {
+            throw NSFileProviderError(.serverUnreachable)
+        }
+        return first
+    }
+
+    private func requireSuccess(_ response: URLResponse, body: Data? = nil, allowNoContent: Bool = false) throws {
         guard let http = response as? HTTPURLResponse else {
             throw NSFileProviderError(.serverUnreachable)
         }
-        guard http.statusCode == 200 else {
+        let ok = http.statusCode == 200 || (allowNoContent && http.statusCode == 204)
+        guard ok else {
             let reason = body.flatMap { String(data: $0, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             let description = (reason?.isEmpty == false)
                 ? "Coordinator rejected request (HTTP \(http.statusCode)): \(reason!)"
@@ -117,6 +188,38 @@ struct Connection: Codable {
                           userInfo: [NSLocalizedDescriptionKey: description])
         }
     }
+}
+
+private struct UploadChunk: Encodable {
+    let digest: String
+    let size: Int
+}
+
+private struct UploadManifest: Encodable {
+    let digest: String
+    let size: Int
+    let mode: Int
+    let chunks: [UploadChunk]
+}
+
+private struct UploadChange: Encodable {
+    let path: String
+    let base: String
+    let manifest: UploadManifest?
+}
+
+private struct UploadProposal: Encodable {
+    let id: String
+    let changes: [UploadChange]
+}
+
+private struct CommitReceipt: Decodable {
+    let result: [FileRecord]
+}
+
+private func randomHexID() -> String {
+    let data = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+    return data.map { String(format: "%02x", $0) }.joined()
 }
 
 struct Manifest: Decodable {
@@ -180,24 +283,24 @@ struct Catalog: Decodable {
         return paths
     }
 
-    func item(at path: String, pins: Set<String>) throws -> MirrorItem {
+    func item(at path: String, pins: Set<String>, writable: Bool = false) throws -> MirrorItem {
         if let record = entries[path], record.manifest != nil {
-            return MirrorItem(path: path, record: record, pins: pins)
+            return MirrorItem(path: path, record: record, pins: pins, writable: writable)
         }
         if folderPaths.contains(path) {
-            return MirrorItem(path: path, record: nil, pins: pins)
+            return MirrorItem(path: path, record: nil, pins: pins, writable: writable)
         }
         throw NSFileProviderError(.noSuchItem)
     }
 
-    func items(in container: NSFileProviderItemIdentifier, pins: Set<String>) -> [MirrorItem] {
+    func items(in container: NSFileProviderItemIdentifier, pins: Set<String>, writable: Bool = false) -> [MirrorItem] {
         let all = container == .workingSet
         let parent = mirrorPath(container)
         let folders = folderPaths.filter { !$0.isEmpty && (all || parentPath($0) == parent) }
-        return folders.map { MirrorItem(path: $0, record: nil, pins: pins) }
+        return folders.map { MirrorItem(path: $0, record: nil, pins: pins, writable: writable) }
             + entries.compactMap { path, record in
                 guard record.manifest != nil, all || parentPath(path) == parent else { return nil }
-                return MirrorItem(path: path, record: record, pins: pins)
+                return MirrorItem(path: path, record: record, pins: pins, writable: writable)
             }
     }
 }
@@ -225,11 +328,13 @@ final class MirrorItem: NSObject, NSFileProviderItem {
     let path: String
     let record: FileRecord?
     let pins: Set<String>
+    let writable: Bool
 
-    init(path: String, record: FileRecord?, pins: Set<String>) {
+    init(path: String, record: FileRecord?, pins: Set<String>, writable: Bool = false) {
         self.path = path
         self.record = record
         self.pins = pins
+        self.writable = writable
     }
 
     var itemIdentifier: NSFileProviderItemIdentifier { mirrorID(path) }
@@ -240,7 +345,12 @@ final class MirrorItem: NSObject, NSFileProviderItem {
         return UTType(filenameExtension: (filename as NSString).pathExtension) ?? .data
     }
     var capabilities: NSFileProviderItemCapabilities {
-        record == nil ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
+        if writable {
+            return record == nil
+                ? [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsDeleting, .allowsRenaming, .allowsReparenting]
+                : [.allowsReading, .allowsWriting, .allowsDeleting, .allowsRenaming, .allowsReparenting]
+        }
+        return record == nil ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
     }
     var documentSize: NSNumber? { record?.manifest.map { NSNumber(value: $0.size) } }
     var isUploaded: Bool { true }
