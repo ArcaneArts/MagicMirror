@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FolderPlus, KeyRound, Link2, Plug, Trash2, Unplug } from "lucide-react";
+import { FolderPlus, KeyRound, Layers, Link2, Plug, Trash2, Unplug } from "lucide-react";
 import {
   CopyActionButton,
   EmptyState,
@@ -23,6 +23,7 @@ interface GroupsPanelProps {
   onStateChange: (state: DesktopState) => void;
   onOpenCreateMirror: () => void;
   onRequestDestroy: (group: SyncGroup) => void;
+  onInspectGroup?: (group: SyncGroup) => void;
 }
 
 const MODE_LABELS: Record<FolderMode, string> = {
@@ -37,6 +38,7 @@ export function GroupsPanel({
   onStateChange,
   onOpenCreateMirror,
   onRequestDestroy,
+  onInspectGroup,
 }: GroupsPanelProps) {
   const [name, setName] = useState("");
   const [rootPath, setRootPath] = useState("");
@@ -168,6 +170,16 @@ export function GroupsPanel({
                     </div>
 
                     <div className="flex items-center gap-1">
+                      {isLocalHost && onInspectGroup && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => onInspectGroup(group)}
+                          title="Inspect copies, invites, and history"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"

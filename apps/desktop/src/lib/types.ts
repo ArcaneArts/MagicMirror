@@ -53,6 +53,8 @@ export interface AppSettings {
   gcsEndpoint: string;
   gcsToken: string;
   gcsExternal: boolean;
+  bandwidthLimitKbps: number;
+  tlsEnabled: boolean;
 }
 
 export interface DesktopState {
@@ -198,4 +200,29 @@ export interface RepoAvailability {
   repoId: string;
   sequence: number;
   items: RevisionAvailability[];
+}
+
+export interface HistoryEntry {
+  path: string;
+  revision: string;
+  origin: string;
+  conflict?: boolean;
+  manifest?: {
+    digest: string;
+    size: number;
+    mode: number;
+  } | null;
+}
+
+export interface RepoHistoryResponse {
+  repoId: string;
+  sequence: number;
+  entries: HistoryEntry[];
+}
+
+export interface GcReport {
+  scanned: number;
+  removed: number;
+  bytesReclaimed: number;
+  kept: number;
 }

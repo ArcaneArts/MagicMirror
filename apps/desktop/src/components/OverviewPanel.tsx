@@ -15,17 +15,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
-import { discoverLanPeers } from "@/lib/tauri";
+import { discoverLanPeers, resolveConflict } from "@/lib/tauri";
 import type { DesktopState, LanBeacon, LiveCoordinatorStatus } from "@/lib/types";
 
 interface OverviewPanelProps {
   state: DesktopState;
   live: LiveCoordinatorStatus;
+  onRefresh?: () => Promise<void>;
 }
 
-export function OverviewPanel({ state, live }: OverviewPanelProps) {
+function parseConflictTarget(raw: string): { repoId: string; conflictPath: string } {
+  const idx = raw.indexOf(":");
+  if (idx > 0) {
+    return { repoId: raw.slice(0, idx), conflictPath: raw.slice(idx + 1) };
+  }
+  return { repoId: "default", conflictPath: raw };
+}
+
+export function OverviewPanel({ state, live, onRefresh }: OverviewPanelProps) {
   const [lanPeers, setLanPeers] = useState<LanBeacon[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [resolving, setResolving] = useState<string | null>(null);
   const protectionPct =
     live.totalFiles > 0 ? Math.round((live.protectedFiles / live.totalFiles) * 100) : 100;
   const connectedMirrors = state.groups.filter((g) => g.enabled && !g.disconnected).length;
@@ -115,13 +125,59 @@ export function OverviewPanel({ state, live }: OverviewPanelProps) {
               icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
             />
           ) : (
-            <ul className="space-y-1 text-[11px] font-mono text-red-400">
-              {live.conflicts.slice(0, 5).map((item) => (
-                <li key={item} className="flex items-center gap-1 truncate">
-                  <AlertTriangle className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{item}</span>
-                </li>
-              ))}
+            <ul className="space-y-1.5 text-[11px] font-mono text-red-400">
+              {live.conflicts.slice(0, 5).map((item) => {
+                const { repoId, conflictPath } = parseConflictTarget(item);
+                const busy = resolving === item;
+                return (
+                  <li key={item} className="space-y-1">
+                    <div className="flex items-center gap-1 truncate">
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                      <span className="truncate" title={item}>
+                        {conflictPath}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 font-sans">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={async () => {
+                          setResolving(item);
+                          try {
+                            await resolveConflict(repoId, conflictPath, "keep-main");
+                            if (onRefresh) await onRefresh();
+                          } finally {
+                            setResolving(null);
+                          }
+                        }}
+                      >
+                        Keep Main
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={async () => {
+                          setResolving(item);
+                          try {
+                            await resolveConflict(repoId, conflictPath, "keep-conflict");
+                            if (onRefresh) await onRefresh();
+                          } finally {
+                            setResolving(null);
+                          }
+                        }}
+                      >
+                        Use Copy
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </SectionCard>

@@ -5,6 +5,8 @@ import type {
   DesktopState,
   DestroyMaterializeResponse,
   ExtensionHealth,
+  GcReport,
+  HistoryEntry,
   InviteRecord,
   JoinRepositoryRequest,
   JoinRepositoryResponse,
@@ -13,6 +15,7 @@ import type {
   LiveMemberView,
   Membership,
   RepoAvailability,
+  RepoHistoryResponse,
   ShareFolderRequest,
   ShareFolderResponse,
   SyncGroup,
@@ -58,6 +61,8 @@ let mockState: DesktopState = {
     gcsEndpoint: "",
     gcsToken: "",
     gcsExternal: false,
+    bandwidthLimitKbps: 0,
+    tlsEnabled: false,
   },
 };
 
@@ -308,4 +313,44 @@ export async function getRepoAvailability(repoId: string): Promise<RepoAvailabil
     return { repoId, sequence: 0, items: [] };
   }
   return invoke<RepoAvailability>("get_repo_availability", { repoId });
+}
+
+export async function getRepoHistory(
+  repoId: string,
+  pathFilter?: string,
+): Promise<RepoHistoryResponse> {
+  if (!isTauri) {
+    return { repoId, sequence: 0, entries: [] };
+  }
+  return invoke<RepoHistoryResponse>("get_repo_history", {
+    repoId,
+    pathFilter: pathFilter || null,
+  });
+}
+
+export async function restoreFileRevision(
+  repoId: string,
+  path: string,
+  revision: string,
+): Promise<HistoryEntry> {
+  if (!isTauri) {
+    return { path, revision, origin: "preview" };
+  }
+  return invoke<HistoryEntry>("restore_file_revision", { repoId, path, revision });
+}
+
+export async function resolveConflict(
+  repoId: string,
+  conflictPath: string,
+  strategy: "keep-main" | "keep-conflict",
+): Promise<void> {
+  if (!isTauri) return;
+  await invoke("resolve_conflict", { repoId, conflictPath, strategy });
+}
+
+export async function runChunkGc(): Promise<GcReport> {
+  if (!isTauri) {
+    return { scanned: 0, removed: 0, bytesReclaimed: 0, kept: 0 };
+  }
+  return invoke<GcReport>("run_chunk_gc");
 }

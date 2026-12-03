@@ -15,6 +15,7 @@ import { DestroyMirrorModal } from "@/components/DestroyMirrorModal";
 import { ExtensionSetupBanner } from "@/components/ExtensionSetupBanner";
 import { GroupsPanel } from "@/components/GroupsPanel";
 import { MembershipsPanel } from "@/components/MembershipsPanel";
+import { MirrorInspectorModal } from "@/components/MirrorInspectorModal";
 import { OverviewPanel } from "@/components/OverviewPanel";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { NoticeBanner } from "@/components/common";
@@ -53,6 +54,7 @@ export default function App() {
     name: "",
   });
   const [destroyTarget, setDestroyTarget] = useState<SyncGroup | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<SyncGroup | null>(null);
 
   const refreshExtensions = useCallback(async () => {
     try {
@@ -225,7 +227,7 @@ export default function App() {
           </TabsList>
 
           <TabsContent value="overview">
-            <OverviewPanel state={state} live={live} />
+            <OverviewPanel state={state} live={live} onRefresh={refresh} />
           </TabsContent>
 
           <TabsContent value="mirrors">
@@ -238,6 +240,7 @@ export default function App() {
               }}
               onOpenCreateMirror={() => setCreateModal({ open: true, path: "", name: "" })}
               onRequestDestroy={(group) => setDestroyTarget(group)}
+              onInspectGroup={(group) => setInspectTarget(group)}
             />
           </TabsContent>
 
@@ -291,6 +294,15 @@ export default function App() {
         onDestroyed={(updated, notice) => {
           setSnapshot({ state: updated, live });
           setBanner(notice);
+          void refresh();
+        }}
+      />
+
+      <MirrorInspectorModal
+        group={inspectTarget}
+        onClose={() => setInspectTarget(null)}
+        onChanged={(msg) => {
+          setBanner(msg);
           void refresh();
         }}
       />

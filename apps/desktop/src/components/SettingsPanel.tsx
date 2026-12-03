@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { Check, Cloud, ExternalLink, FolderCheck, RefreshCw, Save, Sliders } from "lucide-react";
+import { Check, Cloud, ExternalLink, FolderCheck, HardDrive, RefreshCw, Save, Sliders } from "lucide-react";
 import { FormField, SectionCard, SettingToggleRow } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { formatBytes } from "@/lib/format";
+import { runChunkGc } from "@/lib/tauri";
 import type { AppSettings, ExtensionHealth } from "@/lib/types";
 
 interface SettingsPanelProps {
@@ -29,6 +31,8 @@ export function SettingsPanel({
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [gcBusy, setGcBusy] = useState(false);
+  const [gcNotice, setGcNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(settings);
@@ -80,8 +84,13 @@ export function SettingsPanel({
           checked={draft.quiescedGitEnabled}
           onCheckedChange={(checked) => setDraft({ ...draft, quiescedGitEnabled: checked })}
         />
+        <SettingToggleRow
+          label="Encrypt with pinned TLS"
+          checked={draft.tlsEnabled}
+          onCheckedChange={(checked) => setDraft({ ...draft, tlsEnabled: checked })}
+        />
 
-        <div className="grid grid-cols-2 gap-2 pt-1">
+        <div className="grid grid-cols-3 gap-2 pt-1">
           <FormField id="coord-port" label="Port">
             <Input
               id="coord-port"
@@ -94,7 +103,7 @@ export function SettingsPanel({
               }
             />
           </FormField>
-          <FormField id="settle-sec" label="Settle delay (s)">
+          <FormField id="settle-sec" label="Settle (s)">
             <Input
               id="settle-sec"
               type="number"
@@ -109,6 +118,21 @@ export function SettingsPanel({
               }
             />
           </FormField>
+          <FormField id="bw-limit" label="Limit (KB/s)">
+            <Input
+              id="bw-limit"
+              type="number"
+              min={0}
+              placeholder="0"
+              value={draft.bandwidthLimitKbps}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  bandwidthLimitKbps: Math.max(0, Number(e.target.value) || 0),
+                })
+              }
+            />
+          </FormField>
         </div>
 
         <FormField id="adv-url" label="Advertise URL">
@@ -119,6 +143,34 @@ export function SettingsPanel({
             onChange={(e) => setDraft({ ...draft, advertiseUrl: e.target.value })}
           />
         </FormField>
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <span className="text-[11px] text-muted-foreground">
+            {gcNotice ?? "Local chunk cache"}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={gcBusy}
+            onClick={async () => {
+              setGcBusy(true);
+              try {
+                const r = await runChunkGc();
+                setGcNotice(
+                  r.removed > 0
+                    ? `Freed ${formatBytes(r.bytesReclaimed)} (${r.removed} chunks)`
+                    : `Clean (${r.kept} live chunks)`,
+                );
+              } finally {
+                setGcBusy(false);
+              }
+            }}
+          >
+            <HardDrive className="h-3 w-3" />
+            {gcBusy ? "Cleaning…" : "Clean Cache"}
+          </Button>
+        </div>
       </SectionCard>
 
       {extensions?.supported && (
