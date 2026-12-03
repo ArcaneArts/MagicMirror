@@ -1,0 +1,51 @@
+name: MagicMirror
+options:
+  deploymentTarget:
+    macOS: '15.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '0.1.0'
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+    GENERATE_INFOPLIST_FILE: YES
+    MIRROR_GROUP_SUFFIX: art.arcane.magicmirror
+targets:
+  MagicMirror:
+    type: application
+    platform: macOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.magicmirror
+        PRODUCT_NAME: Magic Mirror
+        CODE_SIGN_ENTITLEMENTS: App/MagicMirror.entitlements
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Magic Mirror
+        MirrorGroup: $(MIRROR_APP_GROUP)
+    dependencies:
+      - target: MirrorProvider
+        embed: true
+  MirrorProvider:
+    type: app-extension
+    platform: macOS
+    sources: [Provider, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.magicmirror.provider
+        CODE_SIGN_ENTITLEMENTS: Provider/MirrorProvider.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: Provider/Info.plist
+      properties:
+        CFBundleDisplayName: Magic Mirror
+        MirrorGroup: $(MIRROR_APP_GROUP)
+        NSExtension:
+          NSExtensionFileProviderSupportsEnumeration: true
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MirrorProvider
+    dependencies:
+      - sdk: FileProvider.framework
