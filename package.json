@@ -1,0 +1,11 @@
+{
+  "name": "magic-mirror",
+  "private": true,
+  "scripts": {
+    "devtop": "pnpm --dir apps/desktop tauri dev",
+    "desktop:build": "pnpm --dir apps/desktop build",
+    "desktop:test": "pnpm --dir apps/desktop test",
+    "desktop:install": "pnpm --dir apps/desktop install",
+    "app:install": "./scripts/build_macos_app.sh --debug --install"
+  }
+}

@@ -27,12 +27,10 @@ The script auto-detects your local Apple Development signing certificate and Tea
 
 On startup, Magic Mirror checks extension registration automatically. If macOS requires manual approval under **System Settings -> Login Items & Extensions**, the tray window displays a compact **Finder Integration** banner with a direct button to open that pane and clears itself as soon as both extensions report enabled.
 
-For fast UI iteration without repackaging the full app bundle:
+For fast UI iteration without repackaging the full app bundle, run from the repo root:
 
 ```sh
-cd apps/desktop
-pnpm install
-pnpm tauri dev
+pnpm devtop
 ```
 
 ## Run tests and verification
