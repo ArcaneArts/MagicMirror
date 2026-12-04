@@ -2,6 +2,7 @@ use crate::commands::{create_seed_mirror_inner, ShareFolderRequest};
 use crate::{show_main_window, AppState};
 use axum::extract::State as AxumState;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use mirror_core::http_util::authorized;
@@ -38,14 +39,15 @@ async fn handle_tray_ipc_action(
     AxumState(handle): AxumState<AppHandle>,
     headers: HeaderMap,
     Json(req): Json<TrayActionRequest>,
-) -> StatusCode {
+) -> Response {
     let Some(app_state) = handle.try_state::<AppState>() else {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return (StatusCode::SERVICE_UNAVAILABLE, "app state unavailable").into_response();
     };
     if !authorized(&headers, &app_state.ipc_token) {
-        return StatusCode::UNAUTHORIZED;
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     let folder_name = extract_folder_name(&req.path);
+    tracing::info!(action = %req.action, path = %req.path, "received Finder action");
 
     match req.action.as_str() {
         "create-seed" => {
@@ -54,7 +56,7 @@ async fn handle_tray_ipc_action(
                 .lock()
                 .map(|g| g.state().settings.default_min_copies.max(1))
                 .unwrap_or(1);
-            if let Ok(res) = create_seed_mirror_inner(
+            match create_seed_mirror_inner(
                 &app_state,
                 ShareFolderRequest {
                     name: folder_name.clone(),
@@ -65,20 +67,25 @@ async fn handle_tray_ipc_action(
             )
             .await
             {
-                show_main_window(&handle);
-                let _ = handle.emit(
-                    "finder-action",
-                    FinderActionPayload {
-                        action: "seed-created".into(),
-                        path: req.path,
-                        default_name: folder_name,
-                        group_id: res.group.id,
-                        invite_key: res.read_invite_key,
-                    },
-                );
-                return StatusCode::OK;
+                Ok(res) => {
+                    show_main_window(&handle);
+                    let _ = handle.emit(
+                        "finder-action",
+                        FinderActionPayload {
+                            action: "seed-created".into(),
+                            path: req.path,
+                            default_name: folder_name,
+                            group_id: res.group.id,
+                            invite_key: res.read_invite_key,
+                        },
+                    );
+                    StatusCode::OK.into_response()
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, path = %req.path, "Finder create-seed failed");
+                    (StatusCode::INTERNAL_SERVER_ERROR, err).into_response()
+                }
             }
-            StatusCode::INTERNAL_SERVER_ERROR
         }
         "create-mirror" => {
             show_main_window(&handle);
@@ -92,7 +99,7 @@ async fn handle_tray_ipc_action(
                     invite_key: String::new(),
                 },
             );
-            StatusCode::OK
+            StatusCode::OK.into_response()
         }
         "disconnect" | "connect" => {
             let target = app_state
@@ -101,7 +108,7 @@ async fn handle_tray_ipc_action(
                 .ok()
                 .and_then(|g| g.find_group_by_path(&req.path));
             let Some(group) = target else {
-                return StatusCode::NOT_FOUND;
+                return (StatusCode::NOT_FOUND, "mirror not found for folder").into_response();
             };
             let disconnect = req.action == "disconnect";
             let updated = app_state.store.lock().ok().and_then(|mut g| {
@@ -121,9 +128,9 @@ async fn handle_tray_ipc_action(
                         invite_key: String::new(),
                     },
                 );
-                return StatusCode::OK;
+                return StatusCode::OK.into_response();
             }
-            StatusCode::INTERNAL_SERVER_ERROR
+            (StatusCode::INTERNAL_SERVER_ERROR, "failed to update mirror state").into_response()
         }
         "destroy" => {
             let target = app_state
@@ -132,7 +139,7 @@ async fn handle_tray_ipc_action(
                 .ok()
                 .and_then(|g| g.find_group_by_path(&req.path));
             let Some(group) = target else {
-                return StatusCode::NOT_FOUND;
+                return (StatusCode::NOT_FOUND, "mirror not found for folder").into_response();
             };
             show_main_window(&handle);
             let _ = handle.emit(
@@ -145,9 +152,9 @@ async fn handle_tray_ipc_action(
                     invite_key: String::new(),
                 },
             );
-            StatusCode::OK
+            StatusCode::OK.into_response()
         }
-        _ => StatusCode::BAD_REQUEST,
+        _ => (StatusCode::BAD_REQUEST, "unknown action").into_response(),
     }
 }
 

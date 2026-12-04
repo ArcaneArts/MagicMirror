@@ -35,13 +35,24 @@ final class FinderSync: FIFinderSync {
     }
 
     private func loadBridge() -> TrayBridgeConfig? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "MirrorGroup") as? String,
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "MirrorGroup") as? String else {
+            log.error("MirrorGroup missing from Info.plist")
+            return nil
+        }
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+            log.error("App Group container unavailable for \(group, privacy: .public)")
             return nil
         }
         let url = container.appendingPathComponent("tray-bridge.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(TrayBridgeConfig.self, from: data)
+        guard let data = try? Data(contentsOf: url) else {
+            log.warning("tray-bridge.json not found at \(url.path, privacy: .public)")
+            return nil
+        }
+        guard let decoded = try? JSONDecoder().decode(TrayBridgeConfig.self, from: data) else {
+            log.error("tray-bridge.json failed to decode")
+            return nil
+        }
+        return decoded
     }
 
     private func normalizedPath(_ url: URL) -> String {
@@ -128,33 +139,46 @@ final class FinderSync: FIFinderSync {
         return menu
     }
 
-    @objc private func handleCreateSeed(_ sender: AnyObject?) {
+    @objc func handleCreateSeed(_ sender: AnyObject?) {
         dispatch(action: "create-seed")
     }
 
-    @objc private func handleCreateMirror(_ sender: AnyObject?) {
+    @objc func handleCreateMirror(_ sender: AnyObject?) {
         dispatch(action: "create-mirror")
     }
 
-    @objc private func handleDisconnect(_ sender: AnyObject?) {
+    @objc func handleDisconnect(_ sender: AnyObject?) {
         dispatch(action: "disconnect")
     }
 
-    @objc private func handleConnect(_ sender: AnyObject?) {
+    @objc func handleConnect(_ sender: AnyObject?) {
         dispatch(action: "connect")
     }
 
-    @objc private func handleDestroy(_ sender: AnyObject?) {
+    @objc func handleDestroy(_ sender: AnyObject?) {
         dispatch(action: "destroy")
     }
 
+    private func resolveActionPath() -> String? {
+        if let items = FIFinderSyncController.default().selectedItemURLs(),
+           items.count == 1,
+           let first = items.first {
+            return first.standardizedFileURL.path
+        }
+        if let path = lastSelectedPath, !path.isEmpty {
+            return path
+        }
+        return FIFinderSyncController.default().targetedURL()?.standardizedFileURL.path
+    }
+
     private func dispatch(action: String) {
-        guard let path = lastSelectedPath,
+        guard let path = resolveActionPath(),
               let bridge = loadBridge(),
               let url = URL(string: bridge.ipcUrl) else {
             log.error("Magic Mirror tray bridge unavailable for action \(action, privacy: .public)")
             return
         }
+        log.info("dispatching Finder action \(action, privacy: .public) -> \(bridge.ipcUrl, privacy: .public)")
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("Bearer \(bridge.ipcToken)", forHTTPHeaderField: "Authorization")
@@ -163,11 +187,12 @@ final class FinderSync: FIFinderSync {
             "action": action,
             "path": path,
         ])
-        URLSession.shared.dataTask(with: request) { [log] _, response, error in
+        URLSession.shared.dataTask(with: request) { [log] data, response, error in
             if let error {
                 log.error("tray dispatch failed: \(error.localizedDescription, privacy: .public)")
             } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                log.error("tray dispatch HTTP \(http.statusCode)")
+                let msg = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                log.error("tray dispatch HTTP \(http.statusCode): \(msg, privacy: .public)")
             }
         }.resume()
     }

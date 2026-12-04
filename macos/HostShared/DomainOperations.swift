@@ -133,6 +133,32 @@ enum DomainOperations {
             }
             return
         }
+        if command == "write-bridge" {
+            guard let group = Bundle.main.object(forInfoDictionaryKey: "MirrorGroup") as? String,
+                  let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let data: Data
+            if args.count >= 2 && args[1] != "-" {
+                data = try Data(contentsOf: URL(fileURLWithPath: args[1]))
+            } else {
+                data = try FileHandle.standardInput.readToEnd() ?? Data()
+            }
+            let target = container.appendingPathComponent("tray-bridge.json")
+            try data.write(to: target, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            return
+        }
+        if command == "read-bridge" {
+            guard let group = Bundle.main.object(forInfoDictionaryKey: "MirrorGroup") as? String,
+                  let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let target = container.appendingPathComponent("tray-bridge.json")
+            let data = try Data(contentsOf: target)
+            FileHandle.standardOutput.write(data)
+            return
+        }
         guard args.count >= 2 else { throw CocoaError(.fileReadInvalidFileName) }
         let domainID = NSFileProviderDomainIdentifier(args[1])
         guard UUID(uuidString: domainID.rawValue) != nil else {

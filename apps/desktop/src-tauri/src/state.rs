@@ -409,6 +409,9 @@ pub fn normalize_path_str(raw: &str) -> String {
 
 /// Publish `tray-bridge.json` to both Application Support and any macOS App Group containers
 /// matching `*.art.arcane.magicmirror` so Finder Sync can read mirror states and dispatch actions.
+/// When running an unsigned dev binary (`pnpm tauri dev`), macOS TCC denies direct writes to
+/// `~/Library/Group Containers/*`; in that case we pipe the JSON via stdin to the signed
+/// `mirror-fp-helper write-bridge -` helper inside `Magic Mirror.app`.
 pub fn write_tray_bridge(ipc_url: &str, ipc_token: &str, state: &DesktopState) {
     let payload = TrayBridgeConfig {
         ipc_url: ipc_url.to_string(),
@@ -429,32 +432,97 @@ pub fn write_tray_bridge(ipc_url: &str, ipc_token: &str, state: &DesktopState) {
     let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
         return;
     };
-    let mut targets = vec![StateStore::default_dir().join("tray-bridge.json")];
+
+    // Always write to Application Support.
+    let support_path = StateStore::default_dir().join("tray-bridge.json");
+    let _ = write_private_atomic(&support_path, &bytes);
+
+    // Attempt direct writes to any macOS App Group container (succeeds when signed with App Group entitlement).
+    let mut group_written = false;
     if let Some(home) = dirs::home_dir() {
         let group_root = home.join("Library/Group Containers");
         if let Ok(entries) = fs::read_dir(&group_root) {
             for entry in entries.flatten() {
                 if let Some(name) = entry.file_name().to_str() {
                     if name.ends_with(".art.arcane.magicmirror") {
-                        targets.push(entry.path().join("tray-bridge.json"));
+                        let target = entry.path().join("tray-bridge.json");
+                        if write_private_atomic(&target, &bytes).is_ok() {
+                            group_written = true;
+                        }
                     }
                 }
             }
         }
     }
-    for path in targets {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+
+    #[cfg(target_os = "macos")]
+    if !group_written && !write_tray_bridge_via_helper(&bytes) {
+        tracing::warn!(
+            "could not publish tray-bridge.json to macOS App Group container; Finder right-click actions require Magic Mirror.app in ~/Applications"
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = group_written;
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, path)
+}
+
+#[cfg(target_os = "macos")]
+fn write_tray_bridge_via_helper(bytes: &[u8]) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut candidates = Vec::new();
+    if let Some(cur) = crate::macos_setup::current_app_bundle() {
+        candidates.push(cur.join("Contents/MacOS/mirror-fp-helper"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join("Applications/Magic Mirror.app/Contents/MacOS/mirror-fp-helper"));
+    }
+    candidates.push(PathBuf::from(
+        "/Applications/Magic Mirror.app/Contents/MacOS/mirror-fp-helper",
+    ));
+
+    let Some(helper) = candidates.into_iter().find(|p| p.is_file()) else {
+        return false;
+    };
+    let Ok(mut child) = Command::new(&helper)
+        .args(["write-bridge", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(bytes).is_err() {
+            let _ = child.kill();
+            return false;
         }
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, &bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            let _ = fs::rename(&tmp, &path);
+    }
+    match child.wait_with_output() {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            tracing::warn!(
+                stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                "mirror-fp-helper write-bridge failed"
+            );
+            false
         }
+        Err(_) => false,
     }
 }
 
