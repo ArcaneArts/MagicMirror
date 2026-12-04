@@ -1,6 +1,7 @@
 .build/
 /mirror
 /target/
+/pnpm-lock.yaml
 __pycache__/
 *.pyc
 node_modules/
